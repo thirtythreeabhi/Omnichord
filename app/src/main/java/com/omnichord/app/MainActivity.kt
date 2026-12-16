@@ -9,11 +9,15 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -21,16 +25,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -236,16 +243,6 @@ private fun OmnichordScreen(
                         onClick = viewModel::onToggleStrum
                     )
                     ControlChip(
-                        label = if (state.selectedChords.isEmpty()) "Selected" else "Sel (${state.selectedChords.size})",
-                        active = state.showSelectedOnly,
-                        onClick = viewModel::onToggleShowSelectedOnly
-                    )
-                    ControlChip(
-                        label = "Pick",
-                        active = state.isSelectingChords,
-                        onClick = viewModel::onToggleChordSelectionMode
-                    )
-                    ControlChip(
                         label = "Mute",
                         active = false,
                         onClick = viewModel::onMute
@@ -259,14 +256,21 @@ private fun OmnichordScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ChordBank.entries.forEach { bank ->
-                        ControlChip(
-                            label = bank.label,
-                            active = !state.showSelectedOnly && state.activeBank == bank,
-                            onClick = { viewModel.onSelectBank(bank) }
-                        )
-                    }
-
+                    ControlChip(
+                        label = "Types (${state.visibleQualities.size})",
+                        active = state.showChordTypesSheet,
+                        onClick = viewModel::onOpenChordTypesSheet
+                    )
+                    ControlChip(
+                        label = if (state.selectedChords.isEmpty()) "Selected" else "Sel (${state.selectedChords.size})",
+                        active = state.showSelectedOnly,
+                        onClick = viewModel::onToggleShowSelectedOnly
+                    )
+                    ControlChip(
+                        label = "Pick",
+                        active = state.isSelectingChords,
+                        onClick = viewModel::onToggleChordSelectionMode
+                    )
                     ControlChip(
                         label = "TR −",
                         active = false,
@@ -355,9 +359,9 @@ private fun OmnichordScreen(
                         modifier = modifier
                     )
                 } else {
-                    val qualities = OmnichordQuality.forBank(state.activeBank)
+                    val qualities = state.visibleQualities
                     val gridFontSize = when {
-                        isPortrait && qualities.size >= 8 -> 9.5.sp
+                        isPortrait && qualities.size >= 8 -> 10.sp
                         isPortrait -> 12.sp
                         qualities.size >= 8 -> 11.sp
                         else -> 13.sp
@@ -464,6 +468,15 @@ private fun OmnichordScreen(
         }
     }
 
+    if (state.showChordTypesSheet) {
+        ChordTypesDialog(
+            visibleQualities = state.visibleQualities.toSet(),
+            onToggleQuality = viewModel::onToggleQualityVisibility,
+            onSetQualities = viewModel::onSetVisibleQualities,
+            onDismiss = viewModel::onDismissChordTypesSheet
+        )
+    }
+
     if (state.showSoundSheet) {
         SoundCustomizerSheet(
             selectedPreset = state.selectedPreset,
@@ -512,73 +525,30 @@ private fun ChordMatrix(
     val currentQualities by rememberUpdatedState(qualities)
     val currentTranspose by rememberUpdatedState(transposeSemitones)
 
-    Column(
-        modifier = modifier.pointerInput(qualities, transposeSemitones) {
-            awaitPointerEventScope {
-                val activePointers = mutableMapOf<PointerId, OmnichordChord>()
+    val isScrollable = qualities.size > 9
+    val scrollState = rememberScrollState()
 
-                fun baseChordAt(pos: Offset): OmnichordChord {
-                    val w = size.width.toFloat().coerceAtLeast(1f)
-                    val h = size.height.toFloat().coerceAtLeast(1f)
-                    val qList = currentQualities
-                    return if (currentPortrait) {
-                        val row = ((pos.y / h) * 12f).toInt().coerceIn(0, 11)
-                        val col = ((pos.x / w) * qList.size).toInt().coerceIn(0, qList.size - 1)
-                        OmnichordChord(row, qList[col])
-                    } else {
-                        val col = ((pos.x / w) * 12f).toInt().coerceIn(0, 11)
-                        val row = ((pos.y / h) * qList.size).toInt().coerceIn(0, qList.size - 1)
-                        OmnichordChord(col, qList[row])
-                    }
-                }
-
-                while (true) {
-                    val event = awaitPointerEvent()
-                    var anyChanged = false
-                    for (change in event.changes) {
-                        if (change.pressed) {
-                            val baseChord = baseChordAt(change.position)
-                            if (currentSelecting) {
-                                if (!activePointers.containsKey(change.id)) {
-                                    activePointers[change.id] = baseChord
-                                    currentOnToggleSelection(baseChord)
-                                }
-                            } else {
-                                val displayed = baseChord.transposed(currentTranspose)
-                                val octShift = baseChord.octaveShiftForTranspose(currentTranspose)
-                                val prev = activePointers[change.id]
-                                if (prev == null) {
-                                    activePointers[change.id] = baseChord
-                                    currentOnSelect(displayed, true, octShift)
-                                    anyChanged = true
-                                } else if (prev != baseChord) {
-                                    activePointers[change.id] = baseChord
-                                    currentOnSelect(displayed, false, octShift)
-                                    anyChanged = true
-                                }
-                            }
-                            change.consume()
-                        } else if (activePointers.remove(change.id) != null) {
-                            change.consume()
-                            anyChanged = true
-                        }
-                    }
-                    if (!currentSelecting && anyChanged && activePointers.isEmpty()) {
-                        currentOnRelease()
-                    }
-                }
-            }
-        },
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
+    val gridContent: @Composable ColumnScope.() -> Unit = {
         val rowCount = if (isPortraitGrid) 12 else qualities.size
         val colCount = if (isPortraitGrid) qualities.size else 12
 
         for (r in 0 until rowCount) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+                    .then(
+                        if (isScrollable && isPortraitGrid) {
+                            Modifier.width((colCount * 56).dp)
+                        } else {
+                            Modifier.fillMaxWidth()
+                        }
+                    )
+                    .then(
+                        if (isScrollable && !isPortraitGrid) {
+                            Modifier.height(38.dp)
+                        } else {
+                            Modifier.weight(1f)
+                        }
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 for (c in 0 until colCount) {
@@ -586,6 +556,7 @@ private fun ChordMatrix(
                     val quality = if (isPortraitGrid) qualities[c] else qualities[r]
                     val baseChord = OmnichordChord(rootIdx, quality)
                     val chord = baseChord.transposed(transposeSemitones)
+                    val octShift = baseChord.octaveShiftForTranspose(transposeSemitones)
                     val isPicked = selectedChords.contains(baseChord)
                     val isSelected = !isSelectingChords && activeChord == chord
                     val isPressed = !isSelectingChords && pressedChord == chord
@@ -604,6 +575,25 @@ private fun ChordMatrix(
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(4.dp))
                             .background(fillColor)
+                            .then(
+                                if (isScrollable) {
+                                    Modifier.pointerInput(baseChord, transposeSemitones, isSelectingChords) {
+                                        detectTapGestures(
+                                            onPress = {
+                                                if (currentSelecting) {
+                                                    currentOnToggleSelection(baseChord)
+                                                } else {
+                                                    currentOnSelect(chord, true, octShift)
+                                                    tryAwaitRelease()
+                                                    currentOnRelease()
+                                                }
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .then(
                                 when {
                                     isSelectingChords && isPicked -> Modifier.border(
@@ -637,6 +627,80 @@ private fun ChordMatrix(
                     }
                 }
             }
+        }
+    }
+
+    if (isScrollable) {
+        Column(
+            modifier = modifier.then(
+                if (isPortraitGrid) Modifier.horizontalScroll(scrollState)
+                else Modifier.verticalScroll(scrollState)
+            ),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            gridContent()
+        }
+    } else {
+        Column(
+            modifier = modifier.pointerInput(qualities, transposeSemitones) {
+                awaitPointerEventScope {
+                    val activePointers = mutableMapOf<PointerId, OmnichordChord>()
+
+                    fun baseChordAt(pos: Offset): OmnichordChord {
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val h = size.height.toFloat().coerceAtLeast(1f)
+                        val qList = currentQualities
+                        return if (currentPortrait) {
+                            val row = ((pos.y / h) * 12f).toInt().coerceIn(0, 11)
+                            val col = ((pos.x / w) * qList.size).toInt().coerceIn(0, qList.size - 1)
+                            OmnichordChord(row, qList[col])
+                        } else {
+                            val col = ((pos.x / w) * 12f).toInt().coerceIn(0, 11)
+                            val row = ((pos.y / h) * qList.size).toInt().coerceIn(0, qList.size - 1)
+                            OmnichordChord(col, qList[row])
+                        }
+                    }
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        var anyChanged = false
+                        for (change in event.changes) {
+                            if (change.pressed) {
+                                val baseChord = baseChordAt(change.position)
+                                if (currentSelecting) {
+                                    if (!activePointers.containsKey(change.id)) {
+                                        activePointers[change.id] = baseChord
+                                        currentOnToggleSelection(baseChord)
+                                    }
+                                } else {
+                                    val displayed = baseChord.transposed(currentTranspose)
+                                    val octShift = baseChord.octaveShiftForTranspose(currentTranspose)
+                                    val prev = activePointers[change.id]
+                                    if (prev == null) {
+                                        activePointers[change.id] = baseChord
+                                        currentOnSelect(displayed, true, octShift)
+                                        anyChanged = true
+                                    } else if (prev != baseChord) {
+                                        activePointers[change.id] = baseChord
+                                        currentOnSelect(displayed, false, octShift)
+                                        anyChanged = true
+                                    }
+                                }
+                                change.consume()
+                            } else if (activePointers.remove(change.id) != null) {
+                                change.consume()
+                                anyChanged = true
+                            }
+                        }
+                        if (!currentSelecting && anyChanged && activePointers.isEmpty()) {
+                            currentOnRelease()
+                        }
+                    }
+                }
+            },
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            gridContent()
         }
     }
 }
@@ -946,6 +1010,102 @@ private fun Strumplate(
                             .height((1f + 2.5f * glow + if (isRoot) 0.5f else 0f).dp)
                             .background(color)
                     )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChordTypesDialog(
+    visibleQualities: Set<OmnichordQuality>,
+    onToggleQuality: (OmnichordQuality) -> Unit,
+    onSetQualities: (List<OmnichordQuality>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = Color(0xFF1E222A),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(14.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Chord Types (${visibleQualities.size}/${OmnichordQuality.entries.size})",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ControlChip(
+                            label = "Core",
+                            active = false,
+                            onClick = { onSetQualities(OmnichordQuality.forBank(ChordBank.CORE)) }
+                        )
+                        ControlChip(
+                            label = "All",
+                            active = false,
+                            onClick = { onSetQualities(OmnichordQuality.entries) }
+                        )
+                        ControlChip(
+                            label = "Done",
+                            active = true,
+                            onClick = onDismiss
+                        )
+                    }
+                }
+
+                ChordBank.entries.forEach { bank ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = bank.label,
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OmnichordQuality.forBank(bank).forEach { quality ->
+                                val active = quality in visibleQualities
+                                val label = if (quality.suffix.isEmpty()) "Maj" else quality.suffix
+                                Surface(
+                                    color = if (active) Color(0xFF0284C7) else Color(0xFF2B303B),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (active) Color(0xFF38BDF8) else Color(0xFF3F4756),
+                                            shape = RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable { onToggleQuality(quality) }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (active) Color.White else Color(0xFFCBD5E1),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

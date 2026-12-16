@@ -61,7 +61,8 @@ data class OmnichordUiState(
     val padEnabled: Boolean = true,
     val harpFirst: Boolean = false,
     val showStrum: Boolean = true,
-    val activeBank: ChordBank = ChordBank.CORE,
+    val visibleQualities: List<OmnichordQuality> = OmnichordQuality.forBank(ChordBank.CORE),
+    val showChordTypesSheet: Boolean = false,
     val selectedChords: Set<OmnichordChord> = emptySet(),
     val showSelectedOnly: Boolean = false,
     val isSelectingChords: Boolean = false,
@@ -249,12 +250,34 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         prefs.edit().putBoolean(KEY_SHOW_STRUM, nextStrum).apply()
     }
 
-    fun onSelectBank(bank: ChordBank) {
-        _uiState.update { it.copy(activeBank = bank, showSelectedOnly = false) }
-        prefs.edit()
-            .putString(KEY_CHORD_BANK, bank.name)
-            .putBoolean(KEY_SHOW_SELECTED_ONLY, false)
-            .apply()
+    fun onOpenChordTypesSheet() {
+        _uiState.update { it.copy(showChordTypesSheet = true) }
+    }
+
+    fun onDismissChordTypesSheet() {
+        _uiState.update { it.copy(showChordTypesSheet = false) }
+    }
+
+    fun onToggleQualityVisibility(quality: OmnichordQuality) {
+        val current = _uiState.value.visibleQualities.toMutableSet()
+        if (current.contains(quality)) {
+            if (current.size <= 1) return // Keep at least 1 chord type visible
+            current.remove(quality)
+        } else {
+            current.add(quality)
+        }
+        val ordered = OmnichordQuality.entries.filter { it in current }
+        _uiState.update { it.copy(visibleQualities = ordered, showSelectedOnly = false) }
+        saveVisibleQualities(ordered)
+        prefs.edit().putBoolean(KEY_SHOW_SELECTED_ONLY, false).apply()
+    }
+
+    fun onSetVisibleQualities(qualities: List<OmnichordQuality>) {
+        if (qualities.isEmpty()) return
+        val ordered = OmnichordQuality.entries.filter { it in qualities }
+        _uiState.update { it.copy(visibleQualities = ordered, showSelectedOnly = false) }
+        saveVisibleQualities(ordered)
+        prefs.edit().putBoolean(KEY_SHOW_SELECTED_ONLY, false).apply()
     }
 
     fun onToggleChordSelectionMode() {
@@ -582,6 +605,11 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         return IntArray(base.size) { i -> (base[i] + octaveOffset).coerceIn(24, 108) }
     }
 
+    private fun saveVisibleQualities(qualities: List<OmnichordQuality>) {
+        val serialized = qualities.joinToString(",") { it.name }
+        prefs.edit().putString(KEY_VISIBLE_QUALITIES, serialized).apply()
+    }
+
     private fun saveSelectedChords(chords: Set<OmnichordChord>) {
         val serialized = chords.joinToString(",") { it.serialize() }
         prefs.edit().putString(KEY_SELECTED_CHORDS, serialized).apply()
@@ -593,8 +621,16 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         val flip = prefs.getBoolean(KEY_FLIP, false)
         val showStrum = prefs.getBoolean(KEY_SHOW_STRUM, true)
         val transpose = prefs.getInt(KEY_TRANSPOSE, 0).coerceIn(-12, 12)
-        val bankName = prefs.getString(KEY_CHORD_BANK, ChordBank.CORE.name)
-        val activeBank = ChordBank.entries.firstOrNull { it.name == bankName } ?: ChordBank.CORE
+        val rawQualities = prefs.getString(KEY_VISIBLE_QUALITIES, null)
+        val visibleQualities = if (rawQualities != null) {
+            val parsed = rawQualities.split(',').mapNotNull { name ->
+                OmnichordQuality.entries.firstOrNull { it.name == name }
+            }
+            if (parsed.isNotEmpty()) OmnichordQuality.entries.filter { it in parsed }
+            else OmnichordQuality.forBank(ChordBank.CORE)
+        } else {
+            OmnichordQuality.forBank(ChordBank.CORE)
+        }
         val rawSelected = prefs.getString(KEY_SELECTED_CHORDS, "") ?: ""
         val selectedChords = LinkedHashSet<OmnichordChord>().apply {
             if (rawSelected.isNotBlank()) {
@@ -658,7 +694,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             padEnabled = pad,
             harpFirst = flip,
             showStrum = showStrum,
-            activeBank = activeBank,
+            visibleQualities = visibleQualities,
             selectedChords = selectedChords,
             showSelectedOnly = showSelectedOnly,
             selectedPreset = preset,
@@ -702,7 +738,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         const val KEY_PAD = "pad_enabled"
         const val KEY_FLIP = "harp_first"
         const val KEY_SHOW_STRUM = "show_strum"
-        const val KEY_CHORD_BANK = "chord_bank"
+        const val KEY_VISIBLE_QUALITIES = "visible_qualities"
         const val KEY_SELECTED_CHORDS = "selected_chords"
         const val KEY_SHOW_SELECTED_ONLY = "show_selected_only"
         const val KEY_TRANSPOSE = "transpose_semitones"
