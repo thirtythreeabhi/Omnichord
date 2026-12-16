@@ -54,7 +54,6 @@ data class ChallengeState(
 data class OmnichordUiState(
     val currentScreen: AppScreen = AppScreen.OMNICHORD,
     val activeChord: OmnichordChord = OmnichordChord(0, OmnichordQuality.MAJOR),
-    val activeOctaveShift: Int = 0,
     val pressedChord: OmnichordChord? = null,
     val padPlaying: Boolean = false,
     val latchMode: Boolean = true,
@@ -66,6 +65,17 @@ data class OmnichordUiState(
     val selectedChords: Set<OmnichordChord> = emptySet(),
     val showSelectedOnly: Boolean = false,
     val isSelectingChords: Boolean = false,
+    val songs: List<Song> = emptyList(),
+    val activeSong: Song? = null,
+    val activeSongPadIndex: Int? = null,
+    val pressedSongPadIndex: Int? = null,
+    val showSongsSheet: Boolean = false,
+    val showSongEditor: Boolean = false,
+    val editingSongId: String? = null,
+    val draftSongName: String = "",
+    val draftSongChords: List<OmnichordChord> = emptyList(),
+    val isPickingSongChords: Boolean = false,
+    val showImportSongsSheet: Boolean = false,
     val selectedPreset: SynthPreset = SynthPreset.SOFT_FELT,
     val synthParams: SynthParams = SynthPreset.SOFT_FELT.params,
     val transposeSemitones: Int = 0,
@@ -134,25 +144,26 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // --- Omnichord Play Controls ---
-    fun onSelectChord(chord: OmnichordChord, isInitialTap: Boolean, octaveOffset: Int = 0) {
+    fun onSelectChord(chord: OmnichordChord, isInitialTap: Boolean) {
         val current = _uiState.value
         if (isInitialTap && current.latchMode && current.padPlaying &&
-            current.activeChord == chord && current.activeOctaveShift == octaveOffset
+            current.activeChord == chord && current.activeSongPadIndex == null
         ) {
-            _uiState.update { it.copy(pressedChord = chord, padPlaying = false) }
+            _uiState.update { it.copy(pressedChord = chord, padPlaying = false, pressedSongPadIndex = null) }
             synth.clearPad()
         } else {
             val shouldPlayPad = current.padEnabled
             _uiState.update {
                 it.copy(
                     activeChord = chord,
-                    activeOctaveShift = octaveOffset,
                     pressedChord = chord,
+                    activeSongPadIndex = null,
+                    pressedSongPadIndex = null,
                     padPlaying = shouldPlayPad
                 )
             }
             if (shouldPlayPad) {
-                synth.setPad(shiftedPadNotes(chord, octaveOffset))
+                synth.setPad(shiftedPadNotes(chord, current.transposeSemitones))
             }
         }
     }
@@ -160,31 +171,29 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     fun onReleaseChord() {
         val current = _uiState.value
         if (!current.latchMode) {
-            _uiState.update { it.copy(pressedChord = null, padPlaying = false) }
+            _uiState.update { it.copy(pressedChord = null, pressedSongPadIndex = null, padPlaying = false) }
             synth.clearPad()
         } else {
-            _uiState.update { it.copy(pressedChord = null) }
+            _uiState.update { it.copy(pressedChord = null, pressedSongPadIndex = null) }
         }
     }
 
     fun onTriggerString(midiNote: Int, velocity: Float, pan: Float = 0f) {
-        val shifted = (midiNote + _uiState.value.activeOctaveShift).coerceIn(24, 108)
+        val shifted = (midiNote + _uiState.value.transposeSemitones).coerceIn(24, 108)
         synth.triggerString(shifted, velocity, pan)
     }
 
     fun onAuditionChord(chord: OmnichordChord) {
         val current = _uiState.value
-        val transposed = chord.transposed(current.transposeSemitones)
-        val octShift = chord.octaveShiftForTranspose(current.transposeSemitones)
         _uiState.update {
             it.copy(
-                activeChord = transposed,
-                activeOctaveShift = octShift,
+                activeChord = chord,
+                activeSongPadIndex = null,
                 padPlaying = current.padEnabled
             )
         }
         if (current.padEnabled) {
-            synth.setPad(shiftedPadNotes(transposed, octShift))
+            synth.setPad(shiftedPadNotes(chord, current.transposeSemitones))
         }
     }
 
@@ -192,19 +201,9 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         val clamped = semitones.coerceIn(-12, 12)
         val current = _uiState.value
         if (clamped == current.transposeSemitones) return
-        val delta = clamped - current.transposeSemitones
-        val newActive = current.activeChord.transposed(delta)
-        val newOctave = (current.activeOctaveShift + current.activeChord.octaveShiftForTranspose(delta))
-            .coerceIn(-12, 12)
-        _uiState.update {
-            it.copy(
-                transposeSemitones = clamped,
-                activeChord = newActive,
-                activeOctaveShift = newOctave
-            )
-        }
+        _uiState.update { it.copy(transposeSemitones = clamped) }
         if (current.padPlaying && current.padEnabled) {
-            synth.setPad(shiftedPadNotes(newActive, newOctave))
+            synth.setPad(shiftedPadNotes(current.activeChord, clamped))
         }
         prefs.edit().putInt(KEY_TRANSPOSE, clamped).apply()
     }
@@ -232,7 +231,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             val shouldStart = current.latchMode
             _uiState.update { it.copy(padEnabled = true, padPlaying = shouldStart) }
             if (shouldStart) {
-                synth.setPad(shiftedPadNotes(current.activeChord, current.activeOctaveShift))
+                synth.setPad(shiftedPadNotes(current.activeChord, current.transposeSemitones))
             }
         }
         prefs.edit().putBoolean(KEY_PAD, nextPad).apply()
@@ -337,6 +336,215 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     fun onMute() {
         _uiState.update { it.copy(padPlaying = false) }
         synth.clearPad()
+    }
+
+    // --- Songs ---
+    fun onOpenSongsSheet() {
+        _uiState.update { it.copy(showSongsSheet = true) }
+    }
+
+    fun onDismissSongsSheet() {
+        _uiState.update { it.copy(showSongsSheet = false) }
+    }
+
+    fun onSelectSongToPlay(song: Song) {
+        _uiState.update {
+            it.copy(
+                activeSong = song,
+                activeSongPadIndex = null,
+                pressedSongPadIndex = null,
+                showSongsSheet = false,
+                isSelectingChords = false,
+                showSelectedOnly = false
+            )
+        }
+    }
+
+    fun onExitSongBoard() {
+        _uiState.update {
+            it.copy(
+                activeSong = null,
+                activeSongPadIndex = null,
+                pressedSongPadIndex = null
+            )
+        }
+    }
+
+    fun onSelectSongPad(padIndex: Int, chord: OmnichordChord, isInitialTap: Boolean) {
+        val current = _uiState.value
+        if (isInitialTap && current.latchMode && current.padPlaying &&
+            current.activeSongPadIndex == padIndex && current.activeChord == chord
+        ) {
+            _uiState.update {
+                it.copy(
+                    pressedChord = chord,
+                    pressedSongPadIndex = padIndex,
+                    padPlaying = false
+                )
+            }
+            synth.clearPad()
+        } else {
+            val shouldPlayPad = current.padEnabled
+            _uiState.update {
+                it.copy(
+                    activeChord = chord,
+                    pressedChord = chord,
+                    activeSongPadIndex = padIndex,
+                    pressedSongPadIndex = padIndex,
+                    padPlaying = shouldPlayPad
+                )
+            }
+            if (shouldPlayPad) {
+                synth.setPad(shiftedPadNotes(chord, current.transposeSemitones))
+            }
+        }
+    }
+
+    fun onStartNewSong() {
+        _uiState.update {
+            it.copy(
+                showSongsSheet = false,
+                showSongEditor = true,
+                editingSongId = null,
+                draftSongName = "",
+                draftSongChords = emptyList(),
+                isPickingSongChords = false
+            )
+        }
+    }
+
+    fun onStartEditSong(song: Song) {
+        _uiState.update {
+            it.copy(
+                showSongsSheet = false,
+                showSongEditor = true,
+                editingSongId = song.id,
+                draftSongName = song.name,
+                draftSongChords = song.chords,
+                isPickingSongChords = false
+            )
+        }
+    }
+
+    fun onUpdateDraftSongName(name: String) {
+        _uiState.update { it.copy(draftSongName = name) }
+    }
+
+    fun onStartPickingSongChords() {
+        _uiState.update {
+            it.copy(
+                showSongEditor = false,
+                isPickingSongChords = true,
+                isSelectingChords = false
+            )
+        }
+    }
+
+    fun onPickChordForSong(chord: OmnichordChord) {
+        _uiState.update {
+            it.copy(draftSongChords = it.draftSongChords + chord)
+        }
+    }
+
+    fun onRemoveDraftSongChordAt(index: Int) {
+        _uiState.update { state ->
+            if (index !in state.draftSongChords.indices) return@update state
+            val updated = state.draftSongChords.toMutableList().apply { removeAt(index) }
+            state.copy(draftSongChords = updated)
+        }
+    }
+
+    fun onClearDraftSongChords() {
+        _uiState.update { it.copy(draftSongChords = emptyList()) }
+    }
+
+    fun onFinishPickingSongChords() {
+        _uiState.update {
+            it.copy(
+                isPickingSongChords = false,
+                showSongEditor = true
+            )
+        }
+    }
+
+    fun onSaveDraftSong() {
+        val current = _uiState.value
+        val trimmedName = current.draftSongName.trim()
+        if (trimmedName.isEmpty() || current.draftSongChords.isEmpty()) return
+
+        val savedSong = if (current.editingSongId != null) {
+            Song(id = current.editingSongId, name = trimmedName, chords = current.draftSongChords)
+        } else {
+            Song(name = trimmedName, chords = current.draftSongChords)
+        }
+
+        val updatedSongs = if (current.editingSongId != null) {
+            current.songs.map { if (it.id == savedSong.id) savedSong else it }
+        } else {
+            current.songs + savedSong
+        }
+
+        val updatedActiveSong = if (current.activeSong?.id == savedSong.id) savedSong else current.activeSong
+        _uiState.update {
+            it.copy(
+                songs = updatedSongs,
+                activeSong = updatedActiveSong,
+                activeSongPadIndex = if (current.activeSong?.id == savedSong.id) null else it.activeSongPadIndex,
+                showSongEditor = false,
+                editingSongId = null,
+                draftSongName = "",
+                draftSongChords = emptyList(),
+                isPickingSongChords = false
+            )
+        }
+        saveSongs(updatedSongs)
+    }
+
+    fun onCancelSongEditor() {
+        _uiState.update {
+            it.copy(
+                showSongEditor = false,
+                editingSongId = null,
+                draftSongName = "",
+                draftSongChords = emptyList(),
+                isPickingSongChords = false
+            )
+        }
+    }
+
+    fun onDeleteSong(songId: String) {
+        val current = _uiState.value
+        val updatedSongs = current.songs.filterNot { it.id == songId }
+        val clearedActive = current.activeSong?.id == songId
+        _uiState.update {
+            it.copy(
+                songs = updatedSongs,
+                activeSong = if (clearedActive) null else it.activeSong,
+                activeSongPadIndex = if (clearedActive) null else it.activeSongPadIndex,
+                pressedSongPadIndex = if (clearedActive) null else it.pressedSongPadIndex
+            )
+        }
+        saveSongs(updatedSongs)
+    }
+
+    fun onOpenImportSongsSheet() {
+        _uiState.update { it.copy(showSongsSheet = false, showImportSongsSheet = true) }
+    }
+
+    fun onDismissImportSongsSheet() {
+        _uiState.update { it.copy(showImportSongsSheet = false) }
+    }
+
+    fun onImportSongs(imported: List<Song>) {
+        if (imported.isEmpty()) return
+        val updatedSongs = _uiState.value.songs + imported
+        _uiState.update {
+            it.copy(
+                songs = updatedSongs,
+                showImportSongsSheet = false
+            )
+        }
+        saveSongs(updatedSongs)
     }
 
     fun onOpenSoundSheet() {
@@ -600,9 +808,13 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun shiftedPadNotes(chord: OmnichordChord, octaveOffset: Int): IntArray {
+    private fun shiftedPadNotes(chord: OmnichordChord, transposeSemitones: Int): IntArray {
         val base = chord.padMidiNotes()
-        return IntArray(base.size) { i -> (base[i] + octaveOffset).coerceIn(24, 108) }
+        return IntArray(base.size) { i -> (base[i] + transposeSemitones).coerceIn(24, 108) }
+    }
+
+    private fun saveSongs(songs: List<Song>) {
+        prefs.edit().putString(KEY_SONGS, SongJson.serializeSongs(songs)).apply()
     }
 
     private fun saveVisibleQualities(qualities: List<OmnichordQuality>) {
@@ -640,8 +852,8 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         val showSelectedOnly = prefs.getBoolean(KEY_SHOW_SELECTED_ONLY, false) && selectedChords.isNotEmpty()
-        val initialActive = OmnichordChord(0, OmnichordQuality.MAJOR).transposed(transpose)
-        val initialOctave = OmnichordChord(0, OmnichordQuality.MAJOR).octaveShiftForTranspose(transpose)
+        val songs = SongJson.deserializeSongs(prefs.getString(KEY_SONGS, "") ?: "")
+        val initialActive = OmnichordChord(0, OmnichordQuality.MAJOR)
         val presetName = prefs.getString(KEY_PRESET, SynthPreset.SOFT_FELT.name)
         val preset = SynthPreset.entries.firstOrNull { it.name == presetName } ?: SynthPreset.SOFT_FELT
 
@@ -689,7 +901,6 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
 
         return OmnichordUiState(
             activeChord = initialActive,
-            activeOctaveShift = initialOctave,
             latchMode = latch,
             padEnabled = pad,
             harpFirst = flip,
@@ -697,6 +908,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             visibleQualities = visibleQualities,
             selectedChords = selectedChords,
             showSelectedOnly = showSelectedOnly,
+            songs = songs,
             selectedPreset = preset,
             synthParams = params,
             transposeSemitones = transpose
@@ -741,6 +953,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         const val KEY_VISIBLE_QUALITIES = "visible_qualities"
         const val KEY_SELECTED_CHORDS = "selected_chords"
         const val KEY_SHOW_SELECTED_ONLY = "show_selected_only"
+        const val KEY_SONGS = "saved_songs_json"
         const val KEY_TRANSPOSE = "transpose_semitones"
         const val KEY_PRESET = "synth_preset"
         const val KEY_WAVEFORM = "synth_waveform"

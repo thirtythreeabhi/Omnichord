@@ -1,0 +1,189 @@
+package com.omnichord.app
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.util.UUID
+
+data class Song(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val chords: List<OmnichordChord>
+)
+
+data class SongImportResult(
+    val recognizedSongs: List<Song>,
+    val errors: List<String>
+)
+
+object SongJson {
+    val IMPORT_SCHEMA: String = """
+{
+  "${"$"}schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["name", "chords"],
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "type": "string",
+        "minLength": 1
+      },
+      "chords": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string",
+          "pattern": "^[A-G](#|b)?(|m|M7|maj7|m7|7|\\+|°|dim|aug|sus2|sus4|7sus4|9sus4|6|m6|6/9|add9|madd9|9|m9|maj9|11|m11|13|m\\(maj7\\)|m7b5|m7♭5|°7|dim7|7b5|7♭5|7#5|7♯5|7b9|7♭9|7#9|7♯9|7#11|7♯11|7b13|7♭13)$"
+        }
+      }
+    }
+  }
+}
+""".trimIndent()
+
+    fun serializeSongs(songs: List<Song>): String {
+        val arr = JSONArray()
+        for (song in songs) {
+            val obj = JSONObject()
+            obj.put("id", song.id)
+            obj.put("name", song.name)
+            val chordsArr = JSONArray()
+            for (chord in song.chords) {
+                chordsArr.put(chord.serialize())
+            }
+            obj.put("chords", chordsArr)
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    fun deserializeSongs(raw: String): List<Song> {
+        if (raw.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    if (name.isEmpty()) continue
+                    val chordsArr = obj.optJSONArray("chords") ?: continue
+                    val chords = buildList {
+                        for (j in 0 until chordsArr.length()) {
+                            OmnichordChord.deserialize(chordsArr.optString(j, ""))?.let { add(it) }
+                        }
+                    }
+                    if (chords.isNotEmpty()) {
+                        val id = obj.optString("id", "").ifBlank { UUID.randomUUID().toString() }
+                        add(Song(id = id, name = name, chords = chords))
+                    }
+                }
+            }
+        } catch (_: JSONException) {
+            emptyList()
+        }
+    }
+
+    fun validateImport(raw: String): SongImportResult {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return SongImportResult(
+                recognizedSongs = emptyList(),
+                errors = listOf("Paste JSON containing one or more songs to validate.")
+            )
+        }
+
+        val parsed = try {
+            JSONTokener(trimmed).nextValue()
+        } catch (e: JSONException) {
+            return SongImportResult(
+                recognizedSongs = emptyList(),
+                errors = listOf("Invalid JSON syntax: ${e.message ?: "could not parse JSON"}")
+            )
+        }
+
+        val songsArray: JSONArray = when (parsed) {
+            is JSONArray -> parsed
+            is JSONObject -> {
+                val inner = parsed.opt("songs")
+                if (inner is JSONArray) {
+                    inner
+                } else {
+                    return SongImportResult(
+                        recognizedSongs = emptyList(),
+                        errors = listOf("Expected a JSON array of songs, or an object with a \"songs\" array.")
+                    )
+                }
+            }
+            else -> {
+                return SongImportResult(
+                    recognizedSongs = emptyList(),
+                    errors = listOf("Root JSON value must be an array of song objects.")
+                )
+            }
+        }
+
+        if (songsArray.length() == 0) {
+            return SongImportResult(
+                recognizedSongs = emptyList(),
+                errors = listOf("The songs array is empty.")
+            )
+        }
+
+        val recognized = mutableListOf<Song>()
+        val errors = mutableListOf<String>()
+
+        for (i in 0 until songsArray.length()) {
+            val item = songsArray.opt(i)
+            val label = "Song #${i + 1}"
+            if (item !is JSONObject) {
+                errors.add("$label: expected a JSON object with \"name\" and \"chords\".")
+                continue
+            }
+
+            val rawName = item.opt("name")
+            val name = (rawName as? String)?.trim() ?: ""
+            if (name.isEmpty()) {
+                errors.add("$label: missing or empty \"name\" string.")
+            }
+
+            val songRef = if (name.isNotEmpty()) "Song \"$name\"" else label
+
+            val rawChords = item.opt("chords")
+            if (rawChords !is JSONArray) {
+                errors.add("$songRef: missing or invalid \"chords\" array.")
+                continue
+            }
+            if (rawChords.length() == 0) {
+                errors.add("$songRef: \"chords\" array cannot be empty.")
+                continue
+            }
+
+            val parsedChords = mutableListOf<OmnichordChord>()
+            var songHasChordError = false
+            for (j in 0 until rawChords.length()) {
+                val chordVal = rawChords.opt(j)
+                if (chordVal !is String) {
+                    errors.add("$songRef: chord #${j + 1} must be a string.")
+                    songHasChordError = true
+                    continue
+                }
+                val chord = OmnichordTheory.parseChord(chordVal)
+                if (chord == null) {
+                    errors.add("$songRef: unrecognized chord \"${chordVal}\" at position ${j + 1}.")
+                    songHasChordError = true
+                } else {
+                    parsedChords.add(chord)
+                }
+            }
+
+            if (name.isNotEmpty() && !songHasChordError && parsedChords.isNotEmpty()) {
+                recognized.add(Song(name = name, chords = parsedChords))
+            }
+        }
+
+        return SongImportResult(recognizedSongs = recognized, errors = errors)
+    }
+}

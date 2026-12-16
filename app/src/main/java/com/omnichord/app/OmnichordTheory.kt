@@ -71,9 +71,6 @@ data class OmnichordChord(
         return OmnichordChord(shiftedRoot, quality)
     }
 
-    fun octaveShiftForTranspose(semitones: Int): Int =
-        Math.floorDiv(rootIndex + semitones, 12) * 12
-
     fun serialize(): String = "$rootIndex:${quality.name}"
 
     companion object {
@@ -125,4 +122,107 @@ object OmnichordTheory {
     )
 
     fun midiToHz(midi: Int): Double = 440.0 * 2.0.pow((midi - 69) / 12.0)
+
+    fun parseChord(raw: String): OmnichordChord? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+
+        val first = trimmed[0].uppercaseChar()
+        val baseRoot = when (first) {
+            'C' -> 0
+            'D' -> 2
+            'E' -> 4
+            'F' -> 5
+            'G' -> 7
+            'A' -> 9
+            'B' -> 11
+            else -> return null
+        }
+
+        var idx = 1
+        var accidental = 0
+        if (idx < trimmed.length) {
+            when (trimmed[idx]) {
+                '#', '♯' -> {
+                    accidental = 1
+                    idx++
+                }
+                'b', '♭' -> {
+                    accidental = -1
+                    idx++
+                }
+            }
+        }
+
+        val rootIndex = Math.floorMod(baseRoot + accidental, 12)
+        val rawSuffix = trimmed.substring(idx).trim()
+            .replace('♭', 'b')
+            .replace('♯', '#')
+
+        val quality = QUALITY_ALIASES[rawSuffix]
+            ?: OmnichordQuality.entries.firstOrNull {
+                it.suffix.replace('♭', 'b').replace('♯', '#') == rawSuffix
+            }
+            ?: return null
+
+        return OmnichordChord(rootIndex, quality)
+    }
+
+    private val QUALITY_ALIASES: Map<String, OmnichordQuality> = mapOf(
+        "" to OmnichordQuality.MAJOR,
+        "maj" to OmnichordQuality.MAJOR,
+        "M" to OmnichordQuality.MAJOR,
+        "m" to OmnichordQuality.MINOR,
+        "min" to OmnichordQuality.MINOR,
+        "M7" to OmnichordQuality.MAJ7,
+        "maj7" to OmnichordQuality.MAJ7,
+        "Δ" to OmnichordQuality.MAJ7,
+        "Δ7" to OmnichordQuality.MAJ7,
+        "m7" to OmnichordQuality.MIN7,
+        "min7" to OmnichordQuality.MIN7,
+        "-7" to OmnichordQuality.MIN7,
+        "7" to OmnichordQuality.DOM7,
+        "+" to OmnichordQuality.AUG,
+        "aug" to OmnichordQuality.AUG,
+        "°" to OmnichordQuality.DIM,
+        "dim" to OmnichordQuality.DIM,
+        "o" to OmnichordQuality.DIM,
+        "sus2" to OmnichordQuality.SUS2,
+        "sus4" to OmnichordQuality.SUS4,
+        "7sus4" to OmnichordQuality.DOM7_SUS4,
+        "9sus4" to OmnichordQuality.DOM9_SUS4,
+        "6" to OmnichordQuality.SIXTH,
+        "m6" to OmnichordQuality.MIN6,
+        "min6" to OmnichordQuality.MIN6,
+        "6/9" to OmnichordQuality.SIX_NINE,
+        "add9" to OmnichordQuality.ADD9,
+        "madd9" to OmnichordQuality.MIN_ADD9,
+        "minadd9" to OmnichordQuality.MIN_ADD9,
+        "9" to OmnichordQuality.DOM9,
+        "m9" to OmnichordQuality.MIN9,
+        "min9" to OmnichordQuality.MIN9,
+        "maj9" to OmnichordQuality.MAJ9,
+        "M9" to OmnichordQuality.MAJ9,
+        "11" to OmnichordQuality.DOM11,
+        "m11" to OmnichordQuality.MIN11,
+        "min11" to OmnichordQuality.MIN11,
+        "13" to OmnichordQuality.DOM13,
+        "m(maj7)" to OmnichordQuality.MIN_MAJ7,
+        "mMaj7" to OmnichordQuality.MIN_MAJ7,
+        "mM7" to OmnichordQuality.MIN_MAJ7,
+        "minmaj7" to OmnichordQuality.MIN_MAJ7,
+        "m7b5" to OmnichordQuality.HALF_DIM,
+        "ø" to OmnichordQuality.HALF_DIM,
+        "ø7" to OmnichordQuality.HALF_DIM,
+        "°7" to OmnichordQuality.DIM7,
+        "dim7" to OmnichordQuality.DIM7,
+        "o7" to OmnichordQuality.DIM7,
+        "7b5" to OmnichordQuality.DOM7_FLAT5,
+        "7#5" to OmnichordQuality.DOM7_SHARP5,
+        "7+" to OmnichordQuality.DOM7_SHARP5,
+        "7b9" to OmnichordQuality.DOM7_FLAT9,
+        "7#9" to OmnichordQuality.DOM7_SHARP9,
+        "7#11" to OmnichordQuality.DOM7_SHARP11,
+        "7b13" to OmnichordQuality.DOM7_FLAT13
+    )
 }
