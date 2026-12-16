@@ -1,0 +1,735 @@
+package com.omnichord.app
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.random.Random
+
+enum class AppScreen {
+    OMNICHORD,
+    CHALLENGE
+}
+
+enum class ChallengeTopic(val label: String) {
+    OSC_WAVE("Osc & Wave"),
+    FILTER_ENV("Filter & Sweep"),
+    MOD_SPACE("Mod & Space"),
+    FULL_MIX("Full Blind")
+}
+
+enum class AuditionPhrase(val label: String) {
+    CHORD("Chord"),
+    LEAD("Lead"),
+    BASS("Bass")
+}
+
+data class ParamMatchItem(
+    val name: String,
+    val accuracyPct: Int,
+    val hint: String
+)
+
+data class ChallengeState(
+    val topic: ChallengeTopic = ChallengeTopic.OSC_WAVE,
+    val phrase: AuditionPhrase = AuditionPhrase.CHORD,
+    val targetParams: SynthParams = SynthParams(),
+    val userParams: SynthParams = SynthParams(),
+    val playbackMode: String? = null, // "TARGET", "YOURS", or null
+    val matchScore: Int? = null,
+    val breakdown: List<ParamMatchItem> = emptyList(),
+    val revealed: Boolean = false,
+    val streak: Int = 0
+)
+
+data class OmnichordUiState(
+    val currentScreen: AppScreen = AppScreen.OMNICHORD,
+    val activeChord: OmnichordChord = OmnichordChord(0, OmnichordQuality.MAJOR),
+    val activeOctaveShift: Int = 0,
+    val pressedChord: OmnichordChord? = null,
+    val padPlaying: Boolean = false,
+    val latchMode: Boolean = true,
+    val padEnabled: Boolean = true,
+    val harpFirst: Boolean = false,
+    val showStrum: Boolean = true,
+    val activeBank: ChordBank = ChordBank.CORE,
+    val selectedChords: Set<OmnichordChord> = emptySet(),
+    val showSelectedOnly: Boolean = false,
+    val isSelectingChords: Boolean = false,
+    val selectedPreset: SynthPreset = SynthPreset.SOFT_FELT,
+    val synthParams: SynthParams = SynthPreset.SOFT_FELT.params,
+    val transposeSemitones: Int = 0,
+    val showSoundSheet: Boolean = false,
+    val challenge: ChallengeState = ChallengeState()
+)
+
+class OmnichordViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = application.getSharedPreferences("omnichord_prefs", Context.MODE_PRIVATE)
+    private val synth = OmnichordSynth()
+    private var auditionJob: Job? = null
+
+    private val _uiState = MutableStateFlow(loadInitialState())
+    val uiState: StateFlow<OmnichordUiState> = _uiState.asStateFlow()
+
+    init {
+        synth.start()
+        synth.setParams(_uiState.value.synthParams)
+        generateNewChallenge(ChallengeTopic.OSC_WAVE, keepStreak = true)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        auditionJob?.cancel()
+        synth.stop()
+    }
+
+    fun onPauseApp() {
+        auditionJob?.cancel()
+        _uiState.update {
+            it.copy(
+                padPlaying = false,
+                pressedChord = null,
+                challenge = it.challenge.copy(playbackMode = null)
+            )
+        }
+        synth.clearPad()
+    }
+
+    // --- Navigation ---
+    fun onNavigate(screen: AppScreen) {
+        if (_uiState.value.currentScreen == screen) return
+        auditionJob?.cancel()
+        synth.clearPad()
+        if (screen == AppScreen.CHALLENGE) {
+            _uiState.update {
+                it.copy(
+                    currentScreen = screen,
+                    padPlaying = false,
+                    pressedChord = null,
+                    showSoundSheet = false,
+                    challenge = it.challenge.copy(playbackMode = null)
+                )
+            }
+            synth.setParams(_uiState.value.challenge.userParams)
+        } else {
+            _uiState.update {
+                it.copy(
+                    currentScreen = screen,
+                    challenge = it.challenge.copy(playbackMode = null)
+                )
+            }
+            synth.setParams(_uiState.value.synthParams)
+        }
+    }
+
+    // --- Omnichord Play Controls ---
+    fun onSelectChord(chord: OmnichordChord, isInitialTap: Boolean, octaveOffset: Int = 0) {
+        val current = _uiState.value
+        if (isInitialTap && current.latchMode && current.padPlaying &&
+            current.activeChord == chord && current.activeOctaveShift == octaveOffset
+        ) {
+            _uiState.update { it.copy(pressedChord = chord, padPlaying = false) }
+            synth.clearPad()
+        } else {
+            val shouldPlayPad = current.padEnabled
+            _uiState.update {
+                it.copy(
+                    activeChord = chord,
+                    activeOctaveShift = octaveOffset,
+                    pressedChord = chord,
+                    padPlaying = shouldPlayPad
+                )
+            }
+            if (shouldPlayPad) {
+                synth.setPad(shiftedPadNotes(chord, octaveOffset))
+            }
+        }
+    }
+
+    fun onReleaseChord() {
+        val current = _uiState.value
+        if (!current.latchMode) {
+            _uiState.update { it.copy(pressedChord = null, padPlaying = false) }
+            synth.clearPad()
+        } else {
+            _uiState.update { it.copy(pressedChord = null) }
+        }
+    }
+
+    fun onTriggerString(midiNote: Int, velocity: Float, pan: Float = 0f) {
+        val shifted = (midiNote + _uiState.value.activeOctaveShift).coerceIn(24, 108)
+        synth.triggerString(shifted, velocity, pan)
+    }
+
+    fun onAuditionChord(chord: OmnichordChord) {
+        val current = _uiState.value
+        val transposed = chord.transposed(current.transposeSemitones)
+        val octShift = chord.octaveShiftForTranspose(current.transposeSemitones)
+        _uiState.update {
+            it.copy(
+                activeChord = transposed,
+                activeOctaveShift = octShift,
+                padPlaying = current.padEnabled
+            )
+        }
+        if (current.padEnabled) {
+            synth.setPad(shiftedPadNotes(transposed, octShift))
+        }
+    }
+
+    fun onSetTranspose(semitones: Int) {
+        val clamped = semitones.coerceIn(-12, 12)
+        val current = _uiState.value
+        if (clamped == current.transposeSemitones) return
+        val delta = clamped - current.transposeSemitones
+        val newActive = current.activeChord.transposed(delta)
+        val newOctave = (current.activeOctaveShift + current.activeChord.octaveShiftForTranspose(delta))
+            .coerceIn(-12, 12)
+        _uiState.update {
+            it.copy(
+                transposeSemitones = clamped,
+                activeChord = newActive,
+                activeOctaveShift = newOctave
+            )
+        }
+        if (current.padPlaying && current.padEnabled) {
+            synth.setPad(shiftedPadNotes(newActive, newOctave))
+        }
+        prefs.edit().putInt(KEY_TRANSPOSE, clamped).apply()
+    }
+
+    fun onToggleLatch() {
+        val nextLatch = !_uiState.value.latchMode
+        val stopPad = !nextLatch && _uiState.value.padPlaying
+        _uiState.update {
+            it.copy(
+                latchMode = nextLatch,
+                padPlaying = if (stopPad) false else it.padPlaying
+            )
+        }
+        if (stopPad) synth.clearPad()
+        prefs.edit().putBoolean(KEY_LATCH, nextLatch).apply()
+    }
+
+    fun onTogglePad() {
+        val current = _uiState.value
+        val nextPad = !current.padEnabled
+        if (!nextPad) {
+            _uiState.update { it.copy(padEnabled = false, padPlaying = false) }
+            synth.clearPad()
+        } else {
+            val shouldStart = current.latchMode
+            _uiState.update { it.copy(padEnabled = true, padPlaying = shouldStart) }
+            if (shouldStart) {
+                synth.setPad(shiftedPadNotes(current.activeChord, current.activeOctaveShift))
+            }
+        }
+        prefs.edit().putBoolean(KEY_PAD, nextPad).apply()
+    }
+
+    fun onToggleFlip() {
+        val nextFlip = !_uiState.value.harpFirst
+        _uiState.update { it.copy(harpFirst = nextFlip) }
+        prefs.edit().putBoolean(KEY_FLIP, nextFlip).apply()
+    }
+
+    fun onToggleStrum() {
+        val nextStrum = !_uiState.value.showStrum
+        _uiState.update { it.copy(showStrum = nextStrum) }
+        prefs.edit().putBoolean(KEY_SHOW_STRUM, nextStrum).apply()
+    }
+
+    fun onSelectBank(bank: ChordBank) {
+        _uiState.update { it.copy(activeBank = bank, showSelectedOnly = false) }
+        prefs.edit()
+            .putString(KEY_CHORD_BANK, bank.name)
+            .putBoolean(KEY_SHOW_SELECTED_ONLY, false)
+            .apply()
+    }
+
+    fun onToggleChordSelectionMode() {
+        val current = _uiState.value
+        val nextSelecting = !current.isSelectingChords
+        val nextShowSelected = if (!nextSelecting && current.selectedChords.isEmpty()) false else current.showSelectedOnly
+        _uiState.update {
+            it.copy(
+                isSelectingChords = nextSelecting,
+                showSelectedOnly = nextShowSelected
+            )
+        }
+        if (nextShowSelected != current.showSelectedOnly) {
+            prefs.edit().putBoolean(KEY_SHOW_SELECTED_ONLY, nextShowSelected).apply()
+        }
+    }
+
+    fun onToggleChordInSelection(baseChord: OmnichordChord) {
+        val current = _uiState.value.selectedChords
+        val updated = LinkedHashSet(current)
+        if (!updated.add(baseChord)) {
+            updated.remove(baseChord)
+        }
+        _uiState.update { it.copy(selectedChords = updated) }
+        saveSelectedChords(updated)
+    }
+
+    fun onClearSelectedChords() {
+        _uiState.update {
+            it.copy(
+                selectedChords = emptySet(),
+                showSelectedOnly = false
+            )
+        }
+        prefs.edit()
+            .putString(KEY_SELECTED_CHORDS, "")
+            .putBoolean(KEY_SHOW_SELECTED_ONLY, false)
+            .apply()
+    }
+
+    fun onToggleShowSelectedOnly() {
+        val current = _uiState.value
+        if (!current.showSelectedOnly && current.selectedChords.isEmpty()) {
+            _uiState.update { it.copy(isSelectingChords = true) }
+            return
+        }
+        val nextShow = !current.showSelectedOnly
+        _uiState.update {
+            it.copy(
+                showSelectedOnly = nextShow,
+                isSelectingChords = if (nextShow) false else it.isSelectingChords
+            )
+        }
+        prefs.edit().putBoolean(KEY_SHOW_SELECTED_ONLY, nextShow).apply()
+    }
+
+    fun onMute() {
+        _uiState.update { it.copy(padPlaying = false) }
+        synth.clearPad()
+    }
+
+    fun onOpenSoundSheet() {
+        _uiState.update { it.copy(showSoundSheet = true) }
+    }
+
+    fun onDismissSoundSheet() {
+        _uiState.update { it.copy(showSoundSheet = false) }
+    }
+
+    fun onSelectPreset(preset: SynthPreset) {
+        val params = if (preset == SynthPreset.CUSTOM) _uiState.value.synthParams else preset.params
+        _uiState.update { it.copy(selectedPreset = preset, synthParams = params) }
+        synth.setParams(params)
+        saveSynthState(preset, params)
+    }
+
+    fun onUpdateSynthParams(transform: (SynthParams) -> SynthParams) {
+        val updated = transform(_uiState.value.synthParams)
+        _uiState.update { it.copy(selectedPreset = SynthPreset.CUSTOM, synthParams = updated) }
+        synth.setParams(updated)
+        saveSynthState(SynthPreset.CUSTOM, updated)
+    }
+
+    // --- Replicate Challenge ---
+    fun onChallengeTopic(topic: ChallengeTopic) {
+        generateNewChallenge(topic, keepStreak = false)
+    }
+
+    fun onChallengePhrase(phrase: AuditionPhrase) {
+        _uiState.update { it.copy(challenge = it.challenge.copy(phrase = phrase)) }
+    }
+
+    fun onNewChallenge() {
+        generateNewChallenge(_uiState.value.challenge.topic, keepStreak = true)
+    }
+
+    fun onUpdateChallengeParams(transform: (SynthParams) -> SynthParams) {
+        val updated = transform(_uiState.value.challenge.userParams)
+        _uiState.update {
+            it.copy(challenge = it.challenge.copy(userParams = updated))
+        }
+        synth.setParams(updated)
+    }
+
+    fun onPlayChallengeSound(playTarget: Boolean) {
+        auditionJob?.cancel()
+        val ch = _uiState.value.challenge
+        val paramsToUse = if (playTarget) ch.targetParams else ch.userParams
+        val label = if (playTarget) "TARGET" else "YOURS"
+
+        auditionJob = viewModelScope.launch {
+            _uiState.update { it.copy(challenge = it.challenge.copy(playbackMode = label)) }
+            synth.setParams(paramsToUse)
+
+            when (ch.phrase) {
+                AuditionPhrase.CHORD -> {
+                    val testChord = OmnichordChord(0, OmnichordQuality.MAJ7)
+                    synth.setPad(testChord.padMidiNotes())
+                    val notes = intArrayOf(60, 64, 67, 71, 72, 76)
+                    for (idx in notes.indices) {
+                        val pan = (idx.toFloat() / (notes.size - 1)) * 2f - 1f
+                        synth.triggerString(notes[idx], 0.80f, pan)
+                        delay(140)
+                    }
+                    delay(900)
+                }
+                AuditionPhrase.LEAD -> {
+                    val melody = intArrayOf(60, 64, 67, 71, 69, 67)
+                    for (note in melody) {
+                        synth.triggerString(note, 0.88f, 0f)
+                        delay(250)
+                    }
+                    delay(650)
+                }
+                AuditionPhrase.BASS -> {
+                    val bass = intArrayOf(36, 36, 43, 41, 39, 36)
+                    for (note in bass) {
+                        synth.triggerString(note, 0.92f, 0f)
+                        delay(240)
+                    }
+                    delay(550)
+                }
+            }
+
+            synth.clearPad()
+            _uiState.update { it.copy(challenge = it.challenge.copy(playbackMode = null)) }
+        }
+    }
+
+    fun onCheckChallengeMatch() {
+        val ch = _uiState.value.challenge
+        val target = ch.targetParams
+        val user = ch.userParams
+        val items = mutableListOf<ParamMatchItem>()
+
+        fun addEnumItem(name: String, same: Boolean, targetLabel: String) {
+            items += ParamMatchItem(name, if (same) 100 else 0, if (same) "OK" else targetLabel)
+        }
+
+        fun addFloatItem(name: String, t: Float, u: Float, min: Float, max: Float) {
+            val normDiff = abs(t - u) / (max - min)
+            val acc = ((1f - normDiff) * 100f).roundToInt().coerceIn(0, 100)
+            val hint = when {
+                acc >= 88 -> "OK"
+                t > u -> "Higher ↑"
+                else -> "Lower ↓"
+            }
+            items += ParamMatchItem(name, acc, hint)
+        }
+
+        when (ch.topic) {
+            ChallengeTopic.OSC_WAVE -> {
+                addEnumItem("Wave", target.waveform == user.waveform, target.waveform.label)
+                addEnumItem("Osc2 Int", target.osc2Interval == user.osc2Interval, target.osc2Interval.label)
+                addFloatItem("Osc2 Mix", target.osc2Mix, user.osc2Mix, 0f, 1f)
+                addFloatItem("Attack", target.attackMs, user.attackMs, 4f, 120f)
+            }
+            ChallengeTopic.FILTER_ENV -> {
+                addEnumItem("Filter", target.filterMode == user.filterMode, target.filterMode.label)
+                addFloatItem("Warmth", target.warmth, user.warmth, 0f, 1f)
+                addFloatItem("Reso", target.resonance, user.resonance, 0f, 0.85f)
+                addFloatItem("F.Env", target.filterEnvAmt, user.filterEnvAmt, 0f, 1f)
+                addFloatItem("Decay", target.decaySec, user.decaySec, 0.3f, 3.5f)
+            }
+            ChallengeTopic.MOD_SPACE -> {
+                addEnumItem("LFO Tgt", target.lfoTarget == user.lfoTarget, target.lfoTarget.label)
+                addFloatItem("Vib Depth", target.vibratoDepth, user.vibratoDepth, 0f, 1f)
+                addFloatItem("Shimmer", target.shimmer, user.shimmer, 0f, 1f)
+                addFloatItem("Space", target.space, user.space, 0f, 1f)
+            }
+            ChallengeTopic.FULL_MIX -> {
+                addEnumItem("Wave", target.waveform == user.waveform, target.waveform.label)
+                addFloatItem("Osc2 Mix", target.osc2Mix, user.osc2Mix, 0f, 1f)
+                addEnumItem("Filter", target.filterMode == user.filterMode, target.filterMode.label)
+                addFloatItem("Warmth", target.warmth, user.warmth, 0f, 1f)
+                addFloatItem("Reso", target.resonance, user.resonance, 0f, 0.85f)
+                addFloatItem("F.Env", target.filterEnvAmt, user.filterEnvAmt, 0f, 1f)
+                addFloatItem("Attack", target.attackMs, user.attackMs, 4f, 120f)
+                addFloatItem("Decay", target.decaySec, user.decaySec, 0.3f, 3.5f)
+                addEnumItem("LFO Tgt", target.lfoTarget == user.lfoTarget, target.lfoTarget.label)
+                addFloatItem("Space", target.space, user.space, 0f, 1f)
+            }
+        }
+
+        val score = items.map { it.accuracyPct }.average().roundToInt()
+        val passed = score >= 80
+        val newStreak = if (passed && ch.matchScore == null) ch.streak + 1 else if (!passed) 0 else ch.streak
+
+        _uiState.update {
+            it.copy(
+                challenge = it.challenge.copy(
+                    matchScore = score,
+                    breakdown = items,
+                    streak = newStreak
+                )
+            )
+        }
+    }
+
+    fun onRevealChallenge() {
+        val target = _uiState.value.challenge.targetParams
+        _uiState.update {
+            it.copy(
+                challenge = it.challenge.copy(
+                    userParams = target,
+                    revealed = true
+                )
+            )
+        }
+        synth.setParams(target)
+    }
+
+    fun onSendChallengeToOmnichord() {
+        val patch = _uiState.value.challenge.userParams
+        auditionJob?.cancel()
+        synth.clearPad()
+        _uiState.update {
+            it.copy(
+                currentScreen = AppScreen.OMNICHORD,
+                selectedPreset = SynthPreset.CUSTOM,
+                synthParams = patch,
+                challenge = it.challenge.copy(playbackMode = null)
+            )
+        }
+        synth.setParams(patch)
+        saveSynthState(SynthPreset.CUSTOM, patch)
+    }
+
+    private fun generateNewChallenge(topic: ChallengeTopic, keepStreak: Boolean) {
+        auditionJob?.cancel()
+        synth.clearPad()
+        val base = SynthParams(
+            waveform = SynthWaveform.SINE,
+            osc2Mix = 0f,
+            osc2Interval = Osc2Interval.OCTAVE,
+            attackMs = 24f,
+            decaySec = 1.6f,
+            warmth = 0.50f,
+            resonance = 0.15f,
+            filterMode = FilterMode.LP,
+            filterEnvAmt = 0f,
+            shimmer = 0.20f,
+            space = 0.30f,
+            pluckClick = 0.10f,
+            vibratoRateHz = 4.4f,
+            vibratoDepth = 0.15f,
+            lfoTarget = LfoTarget.PITCH,
+            padBlend = 0.45f
+        )
+
+        val target = when (topic) {
+            ChallengeTopic.OSC_WAVE -> base.copy(
+                waveform = SynthWaveform.entries.random(),
+                osc2Mix = listOf(0f, 0.35f, 0.65f, 0.85f).random(),
+                osc2Interval = Osc2Interval.entries.random(),
+                attackMs = 8f + Random.nextFloat() * 95f
+            )
+            ChallengeTopic.FILTER_ENV -> base.copy(
+                waveform = SynthWaveform.WARM_FM,
+                filterMode = FilterMode.entries.random(),
+                warmth = 0.12f + Random.nextFloat() * 0.75f,
+                resonance = 0.10f + Random.nextFloat() * 0.68f,
+                filterEnvAmt = Random.nextFloat() * 0.90f,
+                decaySec = 0.4f + Random.nextFloat() * 2.6f
+            )
+            ChallengeTopic.MOD_SPACE -> base.copy(
+                waveform = SynthWaveform.TRIANGLE,
+                lfoTarget = LfoTarget.entries.random(),
+                vibratoDepth = 0.25f + Random.nextFloat() * 0.70f,
+                shimmer = Random.nextFloat(),
+                space = Random.nextFloat()
+            )
+            ChallengeTopic.FULL_MIX -> base.copy(
+                waveform = SynthWaveform.entries.random(),
+                osc2Mix = Random.nextFloat() * 0.85f,
+                osc2Interval = Osc2Interval.entries.random(),
+                filterMode = FilterMode.entries.random(),
+                warmth = 0.10f + Random.nextFloat() * 0.80f,
+                resonance = Random.nextFloat() * 0.72f,
+                filterEnvAmt = Random.nextFloat() * 0.85f,
+                attackMs = 6f + Random.nextFloat() * 100f,
+                decaySec = 0.4f + Random.nextFloat() * 2.8f,
+                lfoTarget = LfoTarget.entries.random(),
+                vibratoDepth = Random.nextFloat() * 0.75f,
+                space = Random.nextFloat()
+            )
+        }
+
+        val currentStreak = if (keepStreak) _uiState.value.challenge.streak else 0
+        _uiState.update {
+            it.copy(
+                challenge = ChallengeState(
+                    topic = topic,
+                    phrase = it.challenge.phrase,
+                    targetParams = target,
+                    userParams = base,
+                    streak = currentStreak
+                )
+            )
+        }
+    }
+
+    private fun shiftedPadNotes(chord: OmnichordChord, octaveOffset: Int): IntArray {
+        val base = chord.padMidiNotes()
+        return IntArray(base.size) { i -> (base[i] + octaveOffset).coerceIn(24, 108) }
+    }
+
+    private fun saveSelectedChords(chords: Set<OmnichordChord>) {
+        val serialized = chords.joinToString(",") { it.serialize() }
+        prefs.edit().putString(KEY_SELECTED_CHORDS, serialized).apply()
+    }
+
+    private fun loadInitialState(): OmnichordUiState {
+        val latch = prefs.getBoolean(KEY_LATCH, true)
+        val pad = prefs.getBoolean(KEY_PAD, true)
+        val flip = prefs.getBoolean(KEY_FLIP, false)
+        val showStrum = prefs.getBoolean(KEY_SHOW_STRUM, true)
+        val transpose = prefs.getInt(KEY_TRANSPOSE, 0).coerceIn(-12, 12)
+        val bankName = prefs.getString(KEY_CHORD_BANK, ChordBank.CORE.name)
+        val activeBank = ChordBank.entries.firstOrNull { it.name == bankName } ?: ChordBank.CORE
+        val rawSelected = prefs.getString(KEY_SELECTED_CHORDS, "") ?: ""
+        val selectedChords = LinkedHashSet<OmnichordChord>().apply {
+            if (rawSelected.isNotBlank()) {
+                rawSelected.split(',').forEach { token ->
+                    OmnichordChord.deserialize(token)?.let { add(it) }
+                }
+            }
+        }
+        val showSelectedOnly = prefs.getBoolean(KEY_SHOW_SELECTED_ONLY, false) && selectedChords.isNotEmpty()
+        val initialActive = OmnichordChord(0, OmnichordQuality.MAJOR).transposed(transpose)
+        val initialOctave = OmnichordChord(0, OmnichordQuality.MAJOR).octaveShiftForTranspose(transpose)
+        val presetName = prefs.getString(KEY_PRESET, SynthPreset.SOFT_FELT.name)
+        val preset = SynthPreset.entries.firstOrNull { it.name == presetName } ?: SynthPreset.SOFT_FELT
+
+        val d = preset.params
+        val params = if (preset == SynthPreset.CUSTOM || prefs.contains(KEY_WAVEFORM)) {
+            val waveName = prefs.getString(KEY_WAVEFORM, d.waveform.name)
+            val waveform = SynthWaveform.entries.firstOrNull { it.name == waveName } ?: d.waveform
+            val osc2IntName = prefs.getString(KEY_OSC2_INT, d.osc2Interval.name)
+            val osc2Int = Osc2Interval.entries.firstOrNull { it.name == osc2IntName } ?: d.osc2Interval
+            val fModeName = prefs.getString(KEY_FILTER_MODE, d.filterMode.name)
+            val fMode = FilterMode.entries.firstOrNull { it.name == fModeName } ?: d.filterMode
+            val lfoName = prefs.getString(KEY_LFO_TGT, d.lfoTarget.name)
+            val lfoTgt = LfoTarget.entries.firstOrNull { it.name == lfoName } ?: d.lfoTarget
+            val rhythmName = prefs.getString(KEY_RHYTHM, d.rhythmPattern.name)
+            val rhythm = RhythmPattern.entries.firstOrNull { it.name == rhythmName } ?: d.rhythmPattern
+            SynthParams(
+                waveform = waveform,
+                osc2Mix = prefs.getFloat(KEY_OSC2_MIX, d.osc2Mix).coerceIn(0f, 1f),
+                osc2Interval = osc2Int,
+                attackMs = prefs.getFloat(KEY_ATTACK, d.attackMs).coerceIn(4f, 120f),
+                decaySec = prefs.getFloat(KEY_DECAY, d.decaySec).coerceIn(0.3f, 3.5f),
+                warmth = prefs.getFloat(KEY_WARMTH, d.warmth).coerceIn(0f, 1f),
+                resonance = prefs.getFloat(KEY_RESO, d.resonance).coerceIn(0f, 0.85f),
+                filterMode = fMode,
+                filterEnvAmt = prefs.getFloat(KEY_F_ENV, d.filterEnvAmt).coerceIn(0f, 1f),
+                brightness = prefs.getFloat(KEY_BRIGHT, d.brightness).coerceIn(0f, 1f),
+                pluckClick = prefs.getFloat(KEY_PLUCK, d.pluckClick).coerceIn(0f, 1f),
+                shimmer = prefs.getFloat(KEY_SHIMMER, d.shimmer).coerceIn(0f, 1f),
+                space = prefs.getFloat(KEY_SPACE, d.space).coerceIn(0f, 1f),
+                stereoWidth = prefs.getFloat(KEY_STEREO, d.stereoWidth).coerceIn(0f, 1f),
+                padBlend = prefs.getFloat(KEY_PAD_BLEND, d.padBlend).coerceIn(0f, 1f),
+                padRelease = prefs.getFloat(KEY_PAD_REL, d.padRelease).coerceIn(0f, 1f),
+                subBass = prefs.getFloat(KEY_SUB, d.subBass).coerceIn(0f, 1f),
+                vibratoRateHz = prefs.getFloat(KEY_VIB_RATE, d.vibratoRateHz).coerceIn(0.5f, 8f),
+                vibratoDepth = prefs.getFloat(KEY_VIB_DEPTH, d.vibratoDepth).coerceIn(0f, 1f),
+                lfoTarget = lfoTgt,
+                harpOctave = prefs.getInt(KEY_HARP_OCT, d.harpOctave).coerceIn(-1, 1),
+                fineTuneCents = prefs.getFloat(KEY_FINE_TUNE, d.fineTuneCents).coerceIn(-50f, 50f),
+                rhythmPattern = rhythm,
+                bpm = prefs.getInt(KEY_BPM, d.bpm).coerceIn(60, 160)
+            )
+        } else {
+            d
+        }
+
+        return OmnichordUiState(
+            activeChord = initialActive,
+            activeOctaveShift = initialOctave,
+            latchMode = latch,
+            padEnabled = pad,
+            harpFirst = flip,
+            showStrum = showStrum,
+            activeBank = activeBank,
+            selectedChords = selectedChords,
+            showSelectedOnly = showSelectedOnly,
+            selectedPreset = preset,
+            synthParams = params,
+            transposeSemitones = transpose
+        )
+    }
+
+    private fun saveSynthState(preset: SynthPreset, params: SynthParams) {
+        prefs.edit()
+            .putString(KEY_PRESET, preset.name)
+            .putString(KEY_WAVEFORM, params.waveform.name)
+            .putFloat(KEY_OSC2_MIX, params.osc2Mix)
+            .putString(KEY_OSC2_INT, params.osc2Interval.name)
+            .putFloat(KEY_ATTACK, params.attackMs)
+            .putFloat(KEY_DECAY, params.decaySec)
+            .putFloat(KEY_WARMTH, params.warmth)
+            .putFloat(KEY_RESO, params.resonance)
+            .putString(KEY_FILTER_MODE, params.filterMode.name)
+            .putFloat(KEY_F_ENV, params.filterEnvAmt)
+            .putFloat(KEY_BRIGHT, params.brightness)
+            .putFloat(KEY_PLUCK, params.pluckClick)
+            .putFloat(KEY_SHIMMER, params.shimmer)
+            .putFloat(KEY_SPACE, params.space)
+            .putFloat(KEY_STEREO, params.stereoWidth)
+            .putFloat(KEY_PAD_BLEND, params.padBlend)
+            .putFloat(KEY_PAD_REL, params.padRelease)
+            .putFloat(KEY_SUB, params.subBass)
+            .putFloat(KEY_VIB_RATE, params.vibratoRateHz)
+            .putFloat(KEY_VIB_DEPTH, params.vibratoDepth)
+            .putString(KEY_LFO_TGT, params.lfoTarget.name)
+            .putInt(KEY_HARP_OCT, params.harpOctave)
+            .putFloat(KEY_FINE_TUNE, params.fineTuneCents)
+            .putString(KEY_RHYTHM, params.rhythmPattern.name)
+            .putInt(KEY_BPM, params.bpm)
+            .apply()
+    }
+
+    private companion object {
+        const val KEY_LATCH = "latch_mode"
+        const val KEY_PAD = "pad_enabled"
+        const val KEY_FLIP = "harp_first"
+        const val KEY_SHOW_STRUM = "show_strum"
+        const val KEY_CHORD_BANK = "chord_bank"
+        const val KEY_SELECTED_CHORDS = "selected_chords"
+        const val KEY_SHOW_SELECTED_ONLY = "show_selected_only"
+        const val KEY_TRANSPOSE = "transpose_semitones"
+        const val KEY_PRESET = "synth_preset"
+        const val KEY_WAVEFORM = "synth_waveform"
+        const val KEY_OSC2_MIX = "synth_osc2_mix"
+        const val KEY_OSC2_INT = "synth_osc2_int"
+        const val KEY_ATTACK = "synth_attack_ms"
+        const val KEY_DECAY = "synth_decay_sec"
+        const val KEY_WARMTH = "synth_warmth"
+        const val KEY_RESO = "synth_reso"
+        const val KEY_FILTER_MODE = "synth_filter_mode"
+        const val KEY_F_ENV = "synth_f_env"
+        const val KEY_BRIGHT = "synth_bright"
+        const val KEY_PLUCK = "synth_pluck"
+        const val KEY_SHIMMER = "synth_shimmer"
+        const val KEY_SPACE = "synth_space"
+        const val KEY_STEREO = "synth_stereo"
+        const val KEY_PAD_BLEND = "synth_pad_blend"
+        const val KEY_PAD_REL = "synth_pad_rel"
+        const val KEY_SUB = "synth_sub_bass"
+        const val KEY_VIB_RATE = "synth_vib_rate"
+        const val KEY_VIB_DEPTH = "synth_vib_depth"
+        const val KEY_LFO_TGT = "synth_lfo_tgt"
+        const val KEY_HARP_OCT = "synth_harp_oct"
+        const val KEY_FINE_TUNE = "synth_fine_tune"
+        const val KEY_RHYTHM = "synth_rhythm"
+        const val KEY_BPM = "synth_bpm"
+    }
+}

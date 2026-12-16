@@ -1,0 +1,980 @@
+package com.omnichord.app
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.hypot
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: OmnichordViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            val state by viewModel.uiState.collectAsState()
+
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    background = Color(0xFF222222),
+                    surface = Color(0xFF2B2B2B)
+                )
+            ) {
+                when (state.currentScreen) {
+                    AppScreen.OMNICHORD -> OmnichordScreen(state = state, viewModel = viewModel)
+                    AppScreen.CHALLENGE -> ReplicateChallengeScreen(
+                        challenge = state.challenge,
+                        onBackToOmnichord = { viewModel.onNavigate(AppScreen.OMNICHORD) },
+                        onSelectTopic = viewModel::onChallengeTopic,
+                        onSelectPhrase = viewModel::onChallengePhrase,
+                        onPlaySound = viewModel::onPlayChallengeSound,
+                        onUpdateParams = viewModel::onUpdateChallengeParams,
+                        onCheckMatch = viewModel::onCheckChallengeMatch,
+                        onReveal = viewModel::onRevealChallenge,
+                        onNewChallenge = viewModel::onNewChallenge,
+                        onSendToOmnichord = viewModel::onSendChallengeToOmnichord
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        viewModel.onPauseApp()
+    }
+}
+
+@Composable
+private fun OmnichordScreen(
+    state: OmnichordUiState,
+    viewModel: OmnichordViewModel
+) {
+    val haptic = LocalHapticFeedback.current
+    val stringCount = 16
+    val stringHitTimes = remember { mutableStateListOf(*Array(stringCount) { 0L }) }
+    var hitSerial by remember { mutableIntStateOf(0) }
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF222222))
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Minimal centered "menu" button (omnichord.amplib.app style)
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = OmnichordTheory.COLUMN_COLORS[state.activeChord.rootIndex],
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = state.activeChord.label,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (menuExpanded) Color(0xFF444444) else Color(0xFF333333))
+                        .clickable { menuExpanded = !menuExpanded }
+                        .padding(horizontal = 14.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (menuExpanded) "close" else "menu",
+                        color = Color(0xFFE2E8F0),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                if (state.transposeSemitones != 0) {
+                    val sign = if (state.transposeSemitones > 0) "+" else ""
+                    Surface(
+                        color = Color(0xFF334155),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier.clickable(onClick = viewModel::onOpenSoundSheet)
+                    ) {
+                        Text(
+                            text = "${sign}${state.transposeSemitones}st",
+                            color = Color(0xFF38BDF8),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                if (state.isSelectingChords) {
+                    Surface(
+                        color = Color(0xFF0284C7),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier.clickable(onClick = viewModel::onToggleChordSelectionMode)
+                    ) {
+                        Text(
+                            text = "Done (${state.selectedChords.size})",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = menuExpanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                ) {
+                    ControlChip(
+                        label = "EarLab",
+                        active = false,
+                        onClick = {
+                            menuExpanded = false
+                            viewModel.onNavigate(AppScreen.CHALLENGE)
+                        }
+                    )
+                    ControlChip(
+                        label = "Sound",
+                        active = state.showSoundSheet || state.selectedPreset == SynthPreset.CUSTOM,
+                        onClick = {
+                            menuExpanded = false
+                            viewModel.onOpenSoundSheet()
+                        }
+                    )
+                    ControlChip(
+                        label = if (state.latchMode) "Latch" else "Hold",
+                        active = state.latchMode,
+                        onClick = viewModel::onToggleLatch
+                    )
+                    ControlChip(
+                        label = if (state.padEnabled) "Pad" else "Harp",
+                        active = state.padEnabled,
+                        onClick = viewModel::onTogglePad
+                    )
+                    ControlChip(
+                        label = "Flip",
+                        active = state.harpFirst,
+                        onClick = viewModel::onToggleFlip
+                    )
+                    ControlChip(
+                        label = "Strum",
+                        active = state.showStrum,
+                        onClick = viewModel::onToggleStrum
+                    )
+                    ControlChip(
+                        label = if (state.selectedChords.isEmpty()) "Selected" else "Sel (${state.selectedChords.size})",
+                        active = state.showSelectedOnly,
+                        onClick = viewModel::onToggleShowSelectedOnly
+                    )
+                    ControlChip(
+                        label = "Pick",
+                        active = state.isSelectingChords,
+                        onClick = viewModel::onToggleChordSelectionMode
+                    )
+                    ControlChip(
+                        label = "Mute",
+                        active = false,
+                        onClick = viewModel::onMute
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ChordBank.entries.forEach { bank ->
+                        ControlChip(
+                            label = bank.label,
+                            active = !state.showSelectedOnly && state.activeBank == bank,
+                            onClick = { viewModel.onSelectBank(bank) }
+                        )
+                    }
+
+                    ControlChip(
+                        label = "TR −",
+                        active = false,
+                        onClick = { viewModel.onSetTranspose(state.transposeSemitones - 1) }
+                    )
+                    val trSign = if (state.transposeSemitones > 0) "+" else ""
+                    ControlChip(
+                        label = "TR $trSign${state.transposeSemitones}",
+                        active = state.transposeSemitones != 0,
+                        onClick = { viewModel.onSetTranspose(0) }
+                    )
+                    ControlChip(
+                        label = "TR +",
+                        active = false,
+                        onClick = { viewModel.onSetTranspose(state.transposeSemitones + 1) }
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = state.isSelectingChords) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF1E293B))
+                    .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Tap chords to select (${state.selectedChords.size})",
+                    color = Color(0xFFE2E8F0),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state.selectedChords.isNotEmpty()) {
+                        ControlChip(
+                            label = "Clear",
+                            active = false,
+                            onClick = viewModel::onClearSelectedChords
+                        )
+                    }
+                    ControlChip(
+                        label = "Done",
+                        active = true,
+                        onClick = viewModel::onToggleChordSelectionMode
+                    )
+                }
+            }
+        }
+
+        // Responsive Instrument Area: Side-by-side in Landscape, Stacked in Portrait
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
+            val isPortrait = maxHeight > maxWidth
+
+            val onStrumTrigger: (Int, Int, Float) -> Unit = { idx, midi, velocity ->
+                stringHitTimes[idx] = System.currentTimeMillis()
+                hitSerial++
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val pan = (idx.toFloat() / (stringCount - 1)) * 2f - 1f
+                viewModel.onTriggerString(midi, velocity, pan)
+            }
+
+            @Composable
+            fun ChordArea(modifier: Modifier) {
+                if (state.showSelectedOnly && !state.isSelectingChords && state.selectedChords.isNotEmpty()) {
+                    SelectedChordGrid(
+                        selectedChords = state.selectedChords.toList(),
+                        transposeSemitones = state.transposeSemitones,
+                        activeChord = state.activeChord,
+                        pressedChord = state.pressedChord,
+                        padPlaying = state.padPlaying,
+                        isPortraitGrid = isPortrait,
+                        onSelectChord = { chord, isInitial, octShift ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.onSelectChord(chord, isInitial, octShift)
+                        },
+                        onReleaseChord = viewModel::onReleaseChord,
+                        modifier = modifier
+                    )
+                } else {
+                    val qualities = OmnichordQuality.forBank(state.activeBank)
+                    val gridFontSize = when {
+                        isPortrait && qualities.size >= 8 -> 9.5.sp
+                        isPortrait -> 12.sp
+                        qualities.size >= 8 -> 11.sp
+                        else -> 13.sp
+                    }
+                    ChordMatrix(
+                        qualities = qualities,
+                        transposeSemitones = state.transposeSemitones,
+                        activeChord = state.activeChord,
+                        pressedChord = state.pressedChord,
+                        padPlaying = state.padPlaying,
+                        isPortraitGrid = isPortrait,
+                        isSelectingChords = state.isSelectingChords,
+                        selectedChords = state.selectedChords,
+                        fontSize = gridFontSize,
+                        onSelectChord = { chord, isInitial, octShift ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.onSelectChord(chord, isInitial, octShift)
+                        },
+                        onToggleChordInSelection = { baseChord ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.onToggleChordInSelection(baseChord)
+                        },
+                        onReleaseChord = viewModel::onReleaseChord,
+                        modifier = modifier
+                    )
+                }
+            }
+
+            if (isPortrait) {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (state.showStrum && state.harpFirst) {
+                        Strumplate(
+                            chord = state.activeChord,
+                            stringHitTimes = stringHitTimes,
+                            hitSerial = hitSerial,
+                            horizontal = true,
+                            onTriggerString = onStrumTrigger,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(0.24f)
+                        )
+                    }
+
+                    ChordArea(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(if (state.showStrum) 0.76f else 1f)
+                    )
+
+                    if (state.showStrum && !state.harpFirst) {
+                        Strumplate(
+                            chord = state.activeChord,
+                            stringHitTimes = stringHitTimes,
+                            hitSerial = hitSerial,
+                            horizontal = true,
+                            onTriggerString = onStrumTrigger,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(0.24f)
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (state.showStrum && state.harpFirst) {
+                        Strumplate(
+                            chord = state.activeChord,
+                            stringHitTimes = stringHitTimes,
+                            hitSerial = hitSerial,
+                            horizontal = false,
+                            onTriggerString = onStrumTrigger,
+                            modifier = Modifier
+                                .weight(0.20f)
+                                .fillMaxHeight()
+                        )
+                    }
+
+                    ChordArea(
+                        modifier = Modifier
+                            .weight(if (state.showStrum) 0.80f else 1f)
+                            .fillMaxHeight()
+                    )
+
+                    if (state.showStrum && !state.harpFirst) {
+                        Strumplate(
+                            chord = state.activeChord,
+                            stringHitTimes = stringHitTimes,
+                            hitSerial = hitSerial,
+                            horizontal = false,
+                            onTriggerString = onStrumTrigger,
+                            modifier = Modifier
+                                .weight(0.20f)
+                                .fillMaxHeight()
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.showSoundSheet) {
+        SoundCustomizerSheet(
+            selectedPreset = state.selectedPreset,
+            params = state.synthParams,
+            transposeSemitones = state.transposeSemitones,
+            activeChord = state.activeChord,
+            padPlaying = state.padPlaying,
+            onSelectPreset = viewModel::onSelectPreset,
+            onUpdateParams = viewModel::onUpdateSynthParams,
+            onSetTranspose = viewModel::onSetTranspose,
+            onAuditionChord = { chord ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                viewModel.onAuditionChord(chord)
+            },
+            onMute = viewModel::onMute,
+            onAuditionString = { midi, vel, pan ->
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                viewModel.onTriggerString(midi, vel, pan)
+            },
+            onDismiss = viewModel::onDismissSoundSheet
+        )
+    }
+}
+
+@Composable
+private fun ChordMatrix(
+    qualities: List<OmnichordQuality>,
+    transposeSemitones: Int,
+    activeChord: OmnichordChord,
+    pressedChord: OmnichordChord?,
+    padPlaying: Boolean,
+    isPortraitGrid: Boolean,
+    isSelectingChords: Boolean,
+    selectedChords: Set<OmnichordChord>,
+    fontSize: TextUnit,
+    onSelectChord: (OmnichordChord, Boolean, Int) -> Unit,
+    onToggleChordInSelection: (OmnichordChord) -> Unit,
+    onReleaseChord: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val currentOnSelect by rememberUpdatedState(onSelectChord)
+    val currentOnToggleSelection by rememberUpdatedState(onToggleChordInSelection)
+    val currentOnRelease by rememberUpdatedState(onReleaseChord)
+    val currentPortrait by rememberUpdatedState(isPortraitGrid)
+    val currentSelecting by rememberUpdatedState(isSelectingChords)
+    val currentQualities by rememberUpdatedState(qualities)
+    val currentTranspose by rememberUpdatedState(transposeSemitones)
+
+    Column(
+        modifier = modifier.pointerInput(qualities, transposeSemitones) {
+            awaitPointerEventScope {
+                val activePointers = mutableMapOf<PointerId, OmnichordChord>()
+
+                fun baseChordAt(pos: Offset): OmnichordChord {
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val qList = currentQualities
+                    return if (currentPortrait) {
+                        val row = ((pos.y / h) * 12f).toInt().coerceIn(0, 11)
+                        val col = ((pos.x / w) * qList.size).toInt().coerceIn(0, qList.size - 1)
+                        OmnichordChord(row, qList[col])
+                    } else {
+                        val col = ((pos.x / w) * 12f).toInt().coerceIn(0, 11)
+                        val row = ((pos.y / h) * qList.size).toInt().coerceIn(0, qList.size - 1)
+                        OmnichordChord(col, qList[row])
+                    }
+                }
+
+                while (true) {
+                    val event = awaitPointerEvent()
+                    var anyChanged = false
+                    for (change in event.changes) {
+                        if (change.pressed) {
+                            val baseChord = baseChordAt(change.position)
+                            if (currentSelecting) {
+                                if (!activePointers.containsKey(change.id)) {
+                                    activePointers[change.id] = baseChord
+                                    currentOnToggleSelection(baseChord)
+                                }
+                            } else {
+                                val displayed = baseChord.transposed(currentTranspose)
+                                val octShift = baseChord.octaveShiftForTranspose(currentTranspose)
+                                val prev = activePointers[change.id]
+                                if (prev == null) {
+                                    activePointers[change.id] = baseChord
+                                    currentOnSelect(displayed, true, octShift)
+                                    anyChanged = true
+                                } else if (prev != baseChord) {
+                                    activePointers[change.id] = baseChord
+                                    currentOnSelect(displayed, false, octShift)
+                                    anyChanged = true
+                                }
+                            }
+                            change.consume()
+                        } else if (activePointers.remove(change.id) != null) {
+                            change.consume()
+                            anyChanged = true
+                        }
+                    }
+                    if (!currentSelecting && anyChanged && activePointers.isEmpty()) {
+                        currentOnRelease()
+                    }
+                }
+            }
+        },
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        val rowCount = if (isPortraitGrid) 12 else qualities.size
+        val colCount = if (isPortraitGrid) qualities.size else 12
+
+        for (r in 0 until rowCount) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                for (c in 0 until colCount) {
+                    val rootIdx = if (isPortraitGrid) r else c
+                    val quality = if (isPortraitGrid) qualities[c] else qualities[r]
+                    val baseChord = OmnichordChord(rootIdx, quality)
+                    val chord = baseChord.transposed(transposeSemitones)
+                    val isPicked = selectedChords.contains(baseChord)
+                    val isSelected = !isSelectingChords && activeChord == chord
+                    val isPressed = !isSelectingChords && pressedChord == chord
+                    val baseColor = OmnichordTheory.COLUMN_COLORS[chord.rootIndex]
+                    val fillColor = when {
+                        isSelectingChords && isPicked -> baseColor.copy(alpha = 1f)
+                        isSelectingChords -> baseColor.copy(alpha = 0.42f)
+                        isPressed -> baseColor.copy(alpha = 1f)
+                        isSelected -> baseColor.copy(alpha = 0.98f)
+                        else -> baseColor.copy(alpha = 0.85f)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(fillColor)
+                            .then(
+                                when {
+                                    isSelectingChords && isPicked -> Modifier.border(
+                                        width = 2.dp,
+                                        color = Color(0xFF38BDF8),
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
+                                    isPressed -> Modifier.border(
+                                        width = 2.dp,
+                                        color = Color(0xFF38BDF8),
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
+                                    isSelected -> Modifier.border(
+                                        width = if (padPlaying) 2.dp else 1.5.dp,
+                                        color = if (padPlaying) Color.White else Color(0x99FFFFFF),
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
+                                    else -> Modifier
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (isSelectingChords && isPicked) "✓${chord.label}" else chord.label,
+                            color = if (isSelectingChords && !isPicked) Color(0x99F1F5F9) else Color(0xFFF1F5F9),
+                            fontSize = fontSize,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectedChordGrid(
+    selectedChords: List<OmnichordChord>,
+    transposeSemitones: Int,
+    activeChord: OmnichordChord,
+    pressedChord: OmnichordChord?,
+    padPlaying: Boolean,
+    isPortraitGrid: Boolean,
+    onSelectChord: (OmnichordChord, Boolean, Int) -> Unit,
+    onReleaseChord: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val count = selectedChords.size
+    val cols = if (isPortraitGrid) {
+        when {
+            count <= 2 -> 1
+            count <= 6 -> 2
+            count <= 12 -> 3
+            else -> 4
+        }
+    } else {
+        when {
+            count <= 3 -> count.coerceAtLeast(1)
+            count <= 8 -> 4
+            count <= 15 -> 5
+            else -> 6
+        }
+    }
+    val rows = ((count + cols - 1) / cols).coerceAtLeast(1)
+
+    val currentList by rememberUpdatedState(selectedChords)
+    val currentTranspose by rememberUpdatedState(transposeSemitones)
+    val currentOnSelect by rememberUpdatedState(onSelectChord)
+    val currentOnRelease by rememberUpdatedState(onReleaseChord)
+
+    Column(
+        modifier = modifier.pointerInput(selectedChords, transposeSemitones, cols, rows) {
+            awaitPointerEventScope {
+                val activePointers = mutableMapOf<PointerId, OmnichordChord>()
+
+                fun baseChordAt(pos: Offset): OmnichordChord? {
+                    val w = size.width.toFloat().coerceAtLeast(1f)
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val c = ((pos.x / w) * cols).toInt().coerceIn(0, cols - 1)
+                    val r = ((pos.y / h) * rows).toInt().coerceIn(0, rows - 1)
+                    val idx = r * cols + c
+                    return currentList.getOrNull(idx)
+                }
+
+                while (true) {
+                    val event = awaitPointerEvent()
+                    var anyChanged = false
+                    for (change in event.changes) {
+                        if (change.pressed) {
+                            val baseChord = baseChordAt(change.position)
+                            if (baseChord != null) {
+                                val displayed = baseChord.transposed(currentTranspose)
+                                val octShift = baseChord.octaveShiftForTranspose(currentTranspose)
+                                val prev = activePointers[change.id]
+                                if (prev == null) {
+                                    activePointers[change.id] = baseChord
+                                    currentOnSelect(displayed, true, octShift)
+                                    anyChanged = true
+                                } else if (prev != baseChord) {
+                                    activePointers[change.id] = baseChord
+                                    currentOnSelect(displayed, false, octShift)
+                                    anyChanged = true
+                                }
+                            }
+                            change.consume()
+                        } else if (activePointers.remove(change.id) != null) {
+                            change.consume()
+                            anyChanged = true
+                        }
+                    }
+                    if (anyChanged && activePointers.isEmpty()) {
+                        currentOnRelease()
+                    }
+                }
+            }
+        },
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val padFontSize = when {
+            count <= 4 -> 22.sp
+            count <= 9 -> 18.sp
+            else -> 15.sp
+        }
+        for (r in 0 until rows) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                for (c in 0 until cols) {
+                    val idx = r * cols + c
+                    if (idx < selectedChords.size) {
+                        val baseChord = selectedChords[idx]
+                        val chord = baseChord.transposed(transposeSemitones)
+                        val isSelected = activeChord == chord
+                        val isPressed = pressedChord == chord
+                        val baseColor = OmnichordTheory.COLUMN_COLORS[chord.rootIndex]
+                        val fillColor = when {
+                            isPressed -> baseColor.copy(alpha = 1f)
+                            isSelected -> baseColor.copy(alpha = 0.98f)
+                            else -> baseColor.copy(alpha = 0.85f)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(fillColor)
+                                .then(
+                                    when {
+                                        isPressed -> Modifier.border(
+                                            width = 2.5.dp,
+                                            color = Color(0xFF38BDF8),
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        isSelected -> Modifier.border(
+                                            width = if (padPlaying) 2.5.dp else 1.5.dp,
+                                            color = if (padPlaying) Color.White else Color(0x99FFFFFF),
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        else -> Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = chord.label,
+                                color = Color(0xFFF1F5F9),
+                                fontSize = padFontSize,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Strumplate(
+    chord: OmnichordChord,
+    stringHitTimes: List<Long>,
+    hitSerial: Int,
+    horizontal: Boolean,
+    onTriggerString: (Int, Int, Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val stringCount = stringHitTimes.size
+    val notes = remember(chord, stringCount) { chord.strumMidiNotes(stringCount) }
+    val currentNotes by rememberUpdatedState(notes)
+    val currentOnTrigger by rememberUpdatedState(onTriggerString)
+    val currentHorizontal by rememberUpdatedState(horizontal)
+
+    var nowMs by remember { mutableLongStateOf(0L) }
+    val glowDurationMs = 300L
+
+    LaunchedEffect(hitSerial) {
+        if (hitSerial == 0) return@LaunchedEffect
+        while (true) {
+            val t = System.currentTimeMillis()
+            nowMs = t
+            val anyAlive = stringHitTimes.any { it > 0L && (t - it) < glowDurationMs }
+            if (!anyAlive) break
+            withFrameMillis { }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color(0xFF3A3A3A))
+            .border(1.dp, Color(0xFF525252), RoundedCornerShape(6.dp))
+            .pointerInput(stringCount) {
+                awaitPointerEventScope {
+                    val pointerStringMap = mutableMapOf<PointerId, Int>()
+                    val pointerPosMap = mutableMapOf<PointerId, Offset>()
+
+                    fun indexAt(pos: Offset): Int {
+                        val norm = if (currentHorizontal) {
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            (pos.x / w).coerceIn(0f, 0.9999f)
+                        } else {
+                            val h = size.height.toFloat().coerceAtLeast(1f)
+                            (1f - (pos.y / h)).coerceIn(0f, 0.9999f)
+                        }
+                        return (norm * stringCount).toInt().coerceIn(0, stringCount - 1)
+                    }
+
+                    fun velocityFor(prev: Offset?, curr: Offset): Float {
+                        if (prev == null) return 0.70f
+                        val dist = hypot((curr.x - prev.x).toDouble(), (curr.y - prev.y).toDouble()).toFloat()
+                        return (0.50f + (dist / 90f) * 0.50f).coerceIn(0.45f, 1.0f)
+                    }
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        for (change in event.changes) {
+                            if (change.pressed) {
+                                val idx = indexAt(change.position)
+                                val prevIdx = pointerStringMap[change.id]
+                                val vel = velocityFor(pointerPosMap[change.id], change.position)
+                                pointerPosMap[change.id] = change.position
+
+                                if (prevIdx == null) {
+                                    pointerStringMap[change.id] = idx
+                                    currentOnTrigger(idx, currentNotes[idx], vel)
+                                } else if (idx != prevIdx) {
+                                    val step = if (idx > prevIdx) 1 else -1
+                                    var i = prevIdx + step
+                                    while (true) {
+                                        currentOnTrigger(i, currentNotes[i], vel)
+                                        if (i == idx) break
+                                        i += step
+                                    }
+                                    pointerStringMap[change.id] = idx
+                                }
+                                change.consume()
+                            } else {
+                                pointerStringMap.remove(change.id)
+                                pointerPosMap.remove(change.id)
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        val intervalSize = chord.quality.intervals.size.coerceAtLeast(1)
+
+        if (horizontal) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                for (idx in 0 until stringCount) {
+                    val age = nowMs - stringHitTimes[idx]
+                    val glow = if (stringHitTimes[idx] > 0L && age in 0 until glowDurationMs) {
+                        1f - (age.toFloat() / glowDurationMs)
+                    } else {
+                        0f
+                    }
+                    val isRoot = idx % intervalSize == 0
+                    val baseColor = if (isRoot) Color(0xFF7A7A7A) else Color(0xFF555555)
+                    val color = if (glow > 0f) {
+                        Color(
+                            red = baseColor.red + (0.22f - baseColor.red) * glow,
+                            green = baseColor.green + (0.74f - baseColor.green) * glow,
+                            blue = baseColor.blue + (0.97f - baseColor.blue) * glow,
+                            alpha = 1f
+                        )
+                    } else {
+                        baseColor
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width((1f + 2.5f * glow + if (isRoot) 0.5f else 0f).dp)
+                            .background(color)
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                for (displayIdx in (stringCount - 1) downTo 0) {
+                    val age = nowMs - stringHitTimes[displayIdx]
+                    val glow = if (stringHitTimes[displayIdx] > 0L && age in 0 until glowDurationMs) {
+                        1f - (age.toFloat() / glowDurationMs)
+                    } else {
+                        0f
+                    }
+                    val isRoot = displayIdx % intervalSize == 0
+                    val baseColor = if (isRoot) Color(0xFF7A7A7A) else Color(0xFF555555)
+                    val color = if (glow > 0f) {
+                        Color(
+                            red = baseColor.red + (0.22f - baseColor.red) * glow,
+                            green = baseColor.green + (0.74f - baseColor.green) * glow,
+                            blue = baseColor.blue + (0.97f - baseColor.blue) * glow,
+                            alpha = 1f
+                        )
+                    } else {
+                        baseColor
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height((1f + 2.5f * glow + if (isRoot) 0.5f else 0f).dp)
+                            .background(color)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (active) Color(0xFF334155) else Color(0xFF2B2B2B),
+        shape = RoundedCornerShape(6.dp),
+        modifier = Modifier
+            .border(
+                width = 1.dp,
+                color = if (active) Color(0xFF64748B) else Color(0xFF404040),
+                shape = RoundedCornerShape(6.dp)
+            )
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            color = if (active) Color.White else Color(0xFFCBD5E1),
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
