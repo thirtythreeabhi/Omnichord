@@ -67,45 +67,6 @@ fun arrangeSongChords(
     }
 }
 
-private fun chordTensionScore(quality: OmnichordQuality): Int = when (quality) {
-    // Open / consonant triads
-    OmnichordQuality.MAJOR -> 0
-    OmnichordQuality.MINOR -> 1
-    // Suspended & sixth / add9
-    OmnichordQuality.SUS2 -> 2
-    OmnichordQuality.SUS4 -> 3
-    OmnichordQuality.SIXTH -> 4
-    OmnichordQuality.MIN6 -> 5
-    OmnichordQuality.ADD9 -> 6
-    OmnichordQuality.MIN_ADD9 -> 7
-    OmnichordQuality.SIX_NINE -> 8
-    // Mild sevenths & suspended sevenths
-    OmnichordQuality.MAJ7 -> 9
-    OmnichordQuality.MIN7 -> 10
-    OmnichordQuality.DOM7_SUS4 -> 11
-    OmnichordQuality.DOM9_SUS4 -> 12
-    // Dominant & extended
-    OmnichordQuality.DOM7 -> 13
-    OmnichordQuality.MAJ9 -> 14
-    OmnichordQuality.MIN9 -> 15
-    OmnichordQuality.DOM9 -> 16
-    OmnichordQuality.MIN11 -> 17
-    OmnichordQuality.DOM11 -> 18
-    OmnichordQuality.DOM13 -> 19
-    OmnichordQuality.MIN_MAJ7 -> 20
-    // Diminished, augmented & altered dominants
-    OmnichordQuality.AUG -> 21
-    OmnichordQuality.DIM -> 22
-    OmnichordQuality.HALF_DIM -> 23
-    OmnichordQuality.DIM7 -> 24
-    OmnichordQuality.DOM7_FLAT5 -> 25
-    OmnichordQuality.DOM7_SHARP5 -> 26
-    OmnichordQuality.DOM7_FLAT9 -> 27
-    OmnichordQuality.DOM7_SHARP9 -> 28
-    OmnichordQuality.DOM7_SHARP11 -> 29
-    OmnichordQuality.DOM7_FLAT13 -> 30
-}
-
 private fun colorHue(color: Color): Float {
     val r = color.red
     val g = color.green

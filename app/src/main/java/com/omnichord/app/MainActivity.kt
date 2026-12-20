@@ -413,7 +413,10 @@ private fun OmnichordScreen(
                         val rootChipLabel = when (state.boardRootOrder) {
                             BoardRootOrder.CHROMATIC -> "Roots"
                             BoardRootOrder.CIRCLE_OF_FIFTHS -> "Fifths"
+                            BoardRootOrder.CIRCLE_OF_FOURTHS -> "Fourths"
                             BoardRootOrder.RELATIVE_TO_TONIC -> "Tonic ${OmnichordTheory.ROOT_NAMES[state.boardTonicRoot]}"
+                            BoardRootOrder.HARMONIC_NEIGHBORS -> state.boardNeighborAnchor?.let { "Near ${it.label}" } ?: "Neighbours"
+                            BoardRootOrder.RANDOM -> "Roots Rand"
                         }
                         ControlChip(
                             label = rootChipLabel,
@@ -432,6 +435,12 @@ private fun OmnichordScreen(
                                         "Tonic (${OmnichordTheory.ROOT_NAMES[state.boardTonicRoot]})"
                                     option == BoardRootOrder.RELATIVE_TO_TONIC ->
                                         "Tonic (${OmnichordTheory.ROOT_NAMES[state.activeChord.rootIndex]})"
+                                    option == BoardRootOrder.HARMONIC_NEIGHBORS && selected && state.boardNeighborAnchor != null ->
+                                        "Neighbours (${state.boardNeighborAnchor.label})"
+                                    option == BoardRootOrder.HARMONIC_NEIGHBORS ->
+                                        "Neighbours (${state.activeChord.label})"
+                                    option == BoardRootOrder.RANDOM && selected ->
+                                        "Random (Reshuffle)"
                                     else -> option.label
                                 }
                                 DropdownMenuItem(
@@ -446,6 +455,48 @@ private fun OmnichordScreen(
                                     onClick = {
                                         viewModel.onSelectBoardRootOrder(option)
                                         showRootOrderMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Box {
+                        var showQualityOrderMenu by remember { mutableStateOf(false) }
+                        val isCustomQualityOrder = state.boardQualityOrder != BoardQualityOrder.DEFAULT
+                        val qualityChipLabel = when (state.boardQualityOrder) {
+                            BoardQualityOrder.DEFAULT -> "Qualities"
+                            BoardQualityOrder.TENSION -> "Tension"
+                            BoardQualityOrder.RANDOM -> "Qual Rand"
+                        }
+                        ControlChip(
+                            label = qualityChipLabel,
+                            active = isCustomQualityOrder,
+                            onClick = { showQualityOrderMenu = true }
+                        )
+                        DropdownMenu(
+                            expanded = showQualityOrderMenu,
+                            onDismissRequest = { showQualityOrderMenu = false },
+                            modifier = Modifier.background(Color(0xFF1E293B))
+                        ) {
+                            BoardQualityOrder.entries.forEach { option ->
+                                val selected = option == state.boardQualityOrder
+                                val itemLabel = if (option == BoardQualityOrder.RANDOM && selected) {
+                                    "Random (Reshuffle)"
+                                } else {
+                                    option.label
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (selected) "✓ $itemLabel" else itemLabel,
+                                            color = if (selected) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.onSelectBoardQualityOrder(option)
+                                        showQualityOrderMenu = false
                                     }
                                 )
                             }
@@ -666,7 +717,17 @@ private fun OmnichordScreen(
                         modifier = modifier
                     )
                 } else {
-                    val qualities = state.visibleQualities
+                    val qualities = remember(
+                        state.visibleQualities,
+                        state.boardQualityOrder,
+                        state.boardQualityShuffleSeed
+                    ) {
+                        arrangeQualities(
+                            qualities = state.visibleQualities,
+                            order = state.boardQualityOrder,
+                            shuffleSeed = state.boardQualityShuffleSeed
+                        )
+                    }
                     val gridFontSize = when {
                         isPortrait && qualities.size >= 8 -> 10.sp
                         isPortrait -> 12.sp
@@ -680,8 +741,18 @@ private fun OmnichordScreen(
                             emptySet()
                         }
                     }
-                    val rootOrder = remember(state.boardRootOrder, state.boardTonicRoot) {
-                        rootOrderIndices(state.boardRootOrder, state.boardTonicRoot)
+                    val rootOrder = remember(
+                        state.boardRootOrder,
+                        state.boardTonicRoot,
+                        state.boardNeighborAnchor,
+                        state.boardRootShuffleSeed
+                    ) {
+                        rootOrderIndices(
+                            order = state.boardRootOrder,
+                            tonicRoot = state.boardTonicRoot,
+                            neighborAnchor = state.boardNeighborAnchor,
+                            shuffleSeed = state.boardRootShuffleSeed
+                        )
                     }
                     ChordMatrix(
                         qualities = qualities,

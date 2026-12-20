@@ -2,6 +2,7 @@ package com.omnichord.app
 
 import androidx.compose.ui.graphics.Color
 import kotlin.math.pow
+import kotlin.random.Random
 
 enum class ChordBank(val label: String) {
     CORE("Core"),
@@ -13,13 +14,105 @@ enum class ChordBank(val label: String) {
 enum class BoardRootOrder(val label: String) {
     CHROMATIC("Chromatic"),
     CIRCLE_OF_FIFTHS("Fifths"),
-    RELATIVE_TO_TONIC("Tonic")
+    CIRCLE_OF_FOURTHS("Fourths"),
+    RELATIVE_TO_TONIC("Tonic"),
+    HARMONIC_NEIGHBORS("Neighbours"),
+    RANDOM("Random")
 }
 
-fun rootOrderIndices(order: BoardRootOrder, tonicRoot: Int = 0): List<Int> = when (order) {
+enum class BoardQualityOrder(val label: String) {
+    DEFAULT("Default"),
+    TENSION("Tension"),
+    RANDOM("Random")
+}
+
+fun rootOrderIndices(
+    order: BoardRootOrder,
+    tonicRoot: Int = 0,
+    neighborAnchor: OmnichordChord? = null,
+    shuffleSeed: Int = 0
+): List<Int> = when (order) {
     BoardRootOrder.CHROMATIC -> List(12) { it }
     BoardRootOrder.CIRCLE_OF_FIFTHS -> List(12) { Math.floorMod(it * 7, 12) }
+    BoardRootOrder.CIRCLE_OF_FOURTHS -> List(12) { Math.floorMod(it * 5, 12) }
     BoardRootOrder.RELATIVE_TO_TONIC -> List(12) { Math.floorMod(tonicRoot + it, 12) }
+    BoardRootOrder.HARMONIC_NEIGHBORS -> {
+        val anchor = neighborAnchor ?: OmnichordChord(tonicRoot, OmnichordQuality.MAJOR)
+        val anchorIntervals = anchor.quality.intervals
+        val isMinorKey = anchorIntervals.contains(3) && !anchorIntervals.contains(4)
+        val diatonicOrder = if (isMinorKey) {
+            listOf(0, 5, 7, 3, 8, 10)
+        } else {
+            listOf(0, 5, 7, 9, 2, 4)
+        }
+        val diatonicRank = buildMap {
+            diatonicOrder.forEachIndexed { idx, interval -> put(interval, idx) }
+        }
+        (0..11).sortedWith(
+            compareBy(
+                { root ->
+                    val interval = Math.floorMod(root - anchor.rootIndex, 12)
+                    diatonicRank[interval] ?: (100 + interval)
+                },
+                { root -> Math.floorMod(root - anchor.rootIndex, 12) }
+            )
+        )
+    }
+    BoardRootOrder.RANDOM -> (0..11).toList().shuffled(Random(shuffleSeed))
+}
+
+fun arrangeQualities(
+    qualities: List<OmnichordQuality>,
+    order: BoardQualityOrder,
+    shuffleSeed: Int = 0
+): List<OmnichordQuality> {
+    if (qualities.size <= 1) return qualities
+    return when (order) {
+        BoardQualityOrder.DEFAULT -> qualities
+        BoardQualityOrder.TENSION -> qualities.sortedWith(
+            compareBy({ chordTensionScore(it) }, { it.intervals.size }, { it.ordinal })
+        )
+        BoardQualityOrder.RANDOM -> qualities.shuffled(Random(shuffleSeed))
+    }
+}
+
+fun chordTensionScore(quality: OmnichordQuality): Int = when (quality) {
+    // Open / consonant triads
+    OmnichordQuality.MAJOR -> 0
+    OmnichordQuality.MINOR -> 1
+    // Suspended & sixth / add9
+    OmnichordQuality.SUS2 -> 2
+    OmnichordQuality.SUS4 -> 3
+    OmnichordQuality.SIXTH -> 4
+    OmnichordQuality.MIN6 -> 5
+    OmnichordQuality.ADD9 -> 6
+    OmnichordQuality.MIN_ADD9 -> 7
+    OmnichordQuality.SIX_NINE -> 8
+    // Mild sevenths & suspended sevenths
+    OmnichordQuality.MAJ7 -> 9
+    OmnichordQuality.MIN7 -> 10
+    OmnichordQuality.DOM7_SUS4 -> 11
+    OmnichordQuality.DOM9_SUS4 -> 12
+    // Dominant & extended
+    OmnichordQuality.DOM7 -> 13
+    OmnichordQuality.MAJ9 -> 14
+    OmnichordQuality.MIN9 -> 15
+    OmnichordQuality.DOM9 -> 16
+    OmnichordQuality.MIN11 -> 17
+    OmnichordQuality.DOM11 -> 18
+    OmnichordQuality.DOM13 -> 19
+    OmnichordQuality.MIN_MAJ7 -> 20
+    // Diminished, augmented & altered dominants
+    OmnichordQuality.AUG -> 21
+    OmnichordQuality.DIM -> 22
+    OmnichordQuality.HALF_DIM -> 23
+    OmnichordQuality.DIM7 -> 24
+    OmnichordQuality.DOM7_FLAT5 -> 25
+    OmnichordQuality.DOM7_SHARP5 -> 26
+    OmnichordQuality.DOM7_FLAT9 -> 27
+    OmnichordQuality.DOM7_SHARP9 -> 28
+    OmnichordQuality.DOM7_SHARP11 -> 29
+    OmnichordQuality.DOM7_FLAT13 -> 30
 }
 
 enum class OmnichordQuality(

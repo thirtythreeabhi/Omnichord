@@ -65,6 +65,10 @@ data class OmnichordUiState(
     val lockedNeighborAnchor: OmnichordChord? = null,
     val boardRootOrder: BoardRootOrder = BoardRootOrder.CHROMATIC,
     val boardTonicRoot: Int = 0,
+    val boardNeighborAnchor: OmnichordChord? = null,
+    val boardRootShuffleSeed: Int = 0,
+    val boardQualityOrder: BoardQualityOrder = BoardQualityOrder.DEFAULT,
+    val boardQualityShuffleSeed: Int = 0,
     val visibleQualities: List<OmnichordQuality> = OmnichordQuality.forBank(ChordBank.CORE),
     val showChordTypesSheet: Boolean = false,
     val selectedChords: Set<OmnichordChord> = emptySet(),
@@ -284,9 +288,35 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             } else {
                 state.boardTonicRoot
             }
+            val nextAnchor = if (order == BoardRootOrder.HARMONIC_NEIGHBORS) {
+                state.activeChord
+            } else {
+                state.boardNeighborAnchor
+            }
+            val nextSeed = if (order == BoardRootOrder.RANDOM) {
+                state.boardRootShuffleSeed + 1
+            } else {
+                state.boardRootShuffleSeed
+            }
             state.copy(
                 boardRootOrder = order,
-                boardTonicRoot = nextTonic
+                boardTonicRoot = nextTonic,
+                boardNeighborAnchor = nextAnchor,
+                boardRootShuffleSeed = nextSeed
+            )
+        }
+    }
+
+    fun onSelectBoardQualityOrder(order: BoardQualityOrder) {
+        _uiState.update { state ->
+            val nextSeed = if (order == BoardQualityOrder.RANDOM) {
+                state.boardQualityShuffleSeed + 1
+            } else {
+                state.boardQualityShuffleSeed
+            }
+            state.copy(
+                boardQualityOrder = order,
+                boardQualityShuffleSeed = nextSeed
             )
         }
     }
