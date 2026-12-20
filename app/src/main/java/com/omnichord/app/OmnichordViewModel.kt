@@ -61,6 +61,8 @@ data class OmnichordUiState(
     val padEnabled: Boolean = true,
     val harpFirst: Boolean = false,
     val showStrum: Boolean = true,
+    val showHarmonicNeighbors: Boolean = false,
+    val lockedNeighborAnchor: OmnichordChord? = null,
     val visibleQualities: List<OmnichordQuality> = OmnichordQuality.forBank(ChordBank.CORE),
     val showChordTypesSheet: Boolean = false,
     val selectedChords: Set<OmnichordChord> = emptySet(),
@@ -249,6 +251,24 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         val nextStrum = !_uiState.value.showStrum
         _uiState.update { it.copy(showStrum = nextStrum) }
         prefs.edit().putBoolean(KEY_SHOW_STRUM, nextStrum).apply()
+    }
+
+    fun onToggleHarmonicNeighbors() {
+        val next = !_uiState.value.showHarmonicNeighbors
+        _uiState.update {
+            it.copy(
+                showHarmonicNeighbors = next,
+                lockedNeighborAnchor = if (next) it.lockedNeighborAnchor else null
+            )
+        }
+        prefs.edit().putBoolean(KEY_SHOW_NEIGHBORS, next).apply()
+    }
+
+    fun onToggleNeighborLock() {
+        _uiState.update { state ->
+            val nextAnchor = if (state.lockedNeighborAnchor == null) state.activeChord else null
+            state.copy(lockedNeighborAnchor = nextAnchor)
+        }
     }
 
     fun onOpenChordTypesSheet() {
@@ -874,6 +894,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         val pad = prefs.getBoolean(KEY_PAD, true)
         val flip = prefs.getBoolean(KEY_FLIP, false)
         val showStrum = prefs.getBoolean(KEY_SHOW_STRUM, true)
+        val showNeighbors = prefs.getBoolean(KEY_SHOW_NEIGHBORS, false)
         val transpose = prefs.getInt(KEY_TRANSPOSE, 0).coerceIn(-12, 12)
         val rawQualities = prefs.getString(KEY_VISIBLE_QUALITIES, null)
         val visibleQualities = if (rawQualities != null) {
@@ -949,6 +970,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             padEnabled = pad,
             harpFirst = flip,
             showStrum = showStrum,
+            showHarmonicNeighbors = showNeighbors,
             visibleQualities = visibleQualities,
             selectedChords = selectedChords,
             showSelectedOnly = showSelectedOnly,
@@ -996,6 +1018,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         const val KEY_PAD = "pad_enabled"
         const val KEY_FLIP = "harp_first"
         const val KEY_SHOW_STRUM = "show_strum"
+        const val KEY_SHOW_NEIGHBORS = "show_harmonic_neighbors"
         const val KEY_VISIBLE_QUALITIES = "visible_qualities"
         const val KEY_SELECTED_CHORDS = "selected_chords"
         const val KEY_SHOW_SELECTED_ONLY = "show_selected_only"

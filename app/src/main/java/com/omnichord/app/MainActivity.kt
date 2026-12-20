@@ -6,6 +6,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,9 +39,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +67,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerId
@@ -118,14 +133,25 @@ private fun OmnichordScreen(
     var hitSerial by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF222222))
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .background(Color(0xFF14161B))
     ) {
+        AmbientBottomUnderglow(
+            chord = state.activeChord,
+            padPlaying = state.padPlaying,
+            strumSerial = hitSerial,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
         // Minimal centered "menu" button (omnichord.amplib.app style)
         Box(
             modifier = Modifier.fillMaxWidth(),
@@ -272,6 +298,18 @@ private fun OmnichordScreen(
                         active = state.showStrum,
                         onClick = viewModel::onToggleStrum
                     )
+                    ControlChip(
+                        label = "Neighbors",
+                        active = state.showHarmonicNeighbors,
+                        onClick = viewModel::onToggleHarmonicNeighbors
+                    )
+                    if (state.showHarmonicNeighbors) {
+                        ControlChip(
+                            label = state.lockedNeighborAnchor?.let { "Lock ${it.label}" } ?: "Lock",
+                            active = state.lockedNeighborAnchor != null,
+                            onClick = viewModel::onToggleNeighborLock
+                        )
+                    }
                     ControlChip(
                         label = "Mute",
                         active = false,
@@ -486,6 +524,8 @@ private fun OmnichordScreen(
                         activeChord = state.activeChord,
                         pressedChord = state.pressedChord,
                         padPlaying = state.padPlaying,
+                        showHarmonicNeighbors = state.showHarmonicNeighbors,
+                        lockedNeighborAnchor = state.lockedNeighborAnchor,
                         isPortraitGrid = isPortrait,
                         isSelectingChords = state.isSelectingChords,
                         isPickingSongChords = state.isPickingSongChords,
@@ -654,6 +694,7 @@ private fun OmnichordScreen(
             onDismiss = viewModel::onDismissSoundSheet
         )
     }
+    }
 }
 
 @Composable
@@ -662,6 +703,8 @@ private fun ChordMatrix(
     activeChord: OmnichordChord,
     pressedChord: OmnichordChord?,
     padPlaying: Boolean,
+    showHarmonicNeighbors: Boolean,
+    lockedNeighborAnchor: OmnichordChord?,
     isPortraitGrid: Boolean,
     isSelectingChords: Boolean,
     isPickingSongChords: Boolean,
@@ -723,9 +766,38 @@ private fun ChordMatrix(
                     val isSelected = !isPickMode && activeChord == baseChord
                     val isPressed = !isPickMode && pressedChord == baseChord
                     val baseColor = OmnichordTheory.COLUMN_COLORS[baseChord.rootIndex]
+                    val useNeighbors = showHarmonicNeighbors && !isPickMode
+                    val neighborAnchor = lockedNeighborAnchor ?: activeChord
+                    val neighborTier = if (useNeighbors) {
+                        harmonicNeighborTier(neighborAnchor, baseChord)
+                    } else {
+                        NeighborTier.ACTIVE
+                    }
+                    val hasSecondaryOverlay = useNeighbors && lockedNeighborAnchor != null && activeChord != lockedNeighborAnchor
+                    val secondaryTier = if (hasSecondaryOverlay) {
+                        harmonicNeighborTier(activeChord, baseChord)
+                    } else {
+                        NeighborTier.OUTSIDE
+                    }
+                    val isDiatonicBridge = hasSecondaryOverlay &&
+                        neighborTier != NeighborTier.OUTSIDE &&
+                        secondaryTier == NeighborTier.DIATONIC
+                    val isColorBridge = hasSecondaryOverlay &&
+                        neighborTier != NeighborTier.OUTSIDE &&
+                        secondaryTier == NeighborTier.COLOR
+                    val isOutsidePull = hasSecondaryOverlay &&
+                        neighborTier == NeighborTier.OUTSIDE &&
+                        secondaryTier == NeighborTier.DIATONIC
+                    val vividColor = if (useNeighbors) boostVivid(baseColor) else baseColor
                     val fillColor = when {
                         isPickMode && isHighlightedInPick -> baseColor.copy(alpha = 1f)
                         isPickMode -> baseColor.copy(alpha = 0.45f)
+                        useNeighbors -> when (neighborTier) {
+                            NeighborTier.ACTIVE -> baseColor.copy(alpha = 0.96f)
+                            NeighborTier.DIATONIC -> Color(0xFF1A1E26)
+                            NeighborTier.COLOR -> Color(0xFF181B22)
+                            NeighborTier.OUTSIDE -> Color(0xFF161920)
+                        }
                         isPressed -> baseColor.copy(alpha = 1f)
                         isSelected -> baseColor.copy(alpha = 0.98f)
                         else -> baseColor.copy(alpha = 0.85f)
@@ -775,22 +847,87 @@ private fun ChordMatrix(
                                         color = if (padPlaying) Color.White else Color(0x99FFFFFF),
                                         shape = RoundedCornerShape(4.dp)
                                     )
+                                    useNeighbors -> Modifier.border(
+                                        width = when {
+                                            isDiatonicBridge -> 1.25.dp
+                                            isOutsidePull -> 0.85.dp
+                                            else -> 0.75.dp
+                                        },
+                                        color = when {
+                                            isDiatonicBridge -> Color.White.copy(alpha = 0.72f)
+                                            isColorBridge -> Color.White.copy(alpha = 0.36f)
+                                            isOutsidePull -> vividColor.copy(alpha = 0.30f)
+                                            neighborTier == NeighborTier.DIATONIC -> vividColor.copy(alpha = 0.30f)
+                                            neighborTier == NeighborTier.COLOR -> vividColor.copy(alpha = 0.14f)
+                                            neighborTier == NeighborTier.OUTSIDE -> Color(0xFF232833)
+                                            else -> Color.White.copy(alpha = 0.9f)
+                                        },
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
                                     else -> Modifier
                                 }
                             ),
                         contentAlignment = Alignment.Center
                     ) {
+                        if (useNeighbors && neighborTier != NeighborTier.OUTSIDE) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val center = Offset(size.width * 0.5f, size.height * 0.55f)
+                                val radius = size.width * when (neighborTier) {
+                                    NeighborTier.ACTIVE -> 0.95f
+                                    NeighborTier.DIATONIC -> 0.85f
+                                    else -> 0.65f
+                                }
+                                val alpha = when (neighborTier) {
+                                    NeighborTier.ACTIVE -> 0.68f
+                                    NeighborTier.DIATONIC -> 0.56f
+                                    else -> 0.28f
+                                }
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            vividColor.copy(alpha = alpha),
+                                            baseColor.copy(alpha = alpha * 0.35f),
+                                            Color.Transparent
+                                        ),
+                                        center = center,
+                                        radius = radius
+                                    ),
+                                    center = center,
+                                    radius = radius
+                                )
+                            }
+                        }
+                        if (isDiatonicBridge) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.88f))
+                            )
+                        }
                         val displayLabel = when {
                             isSelectingChords && isPicked -> "✓${baseChord.label}"
                             isPickingSongChords && songPickCount > 1 -> "${baseChord.label}×$songPickCount"
                             isPickingSongChords && songPickCount == 1 -> "✓${baseChord.label}"
                             else -> baseChord.label
                         }
+                        val labelColor = when {
+                            isPickMode && !isHighlightedInPick -> Color(0x99F1F5F9)
+                            useNeighbors && neighborTier == NeighborTier.OUTSIDE -> Color(0xFF4B5565)
+                            useNeighbors && neighborTier == NeighborTier.COLOR -> Color(0xFFE2E8F0)
+                            else -> Color(0xFFF1F5F9)
+                        }
                         Text(
                             text = displayLabel,
-                            color = if (isPickMode && !isHighlightedInPick) Color(0x99F1F5F9) else Color(0xFFF1F5F9),
+                            color = labelColor,
                             fontSize = fontSize,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = if (useNeighbors && (neighborTier == NeighborTier.ACTIVE || neighborTier == NeighborTier.DIATONIC)) {
+                                FontWeight.Bold
+                            } else {
+                                FontWeight.Medium
+                            },
                             maxLines = 1,
                             softWrap = false
                         )
@@ -1198,8 +1335,8 @@ private fun Strumplate(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(Color(0xFF3A3A3A))
-            .border(1.dp, Color(0xFF525252), RoundedCornerShape(6.dp))
+            .background(Color(0xFF1A1D24).copy(alpha = 0.52f))
+            .border(1.dp, Color(0xFF4B5563).copy(alpha = 0.65f), RoundedCornerShape(6.dp))
             .pointerInput(stringCount) {
                 awaitPointerEventScope {
                     val pointerStringMap = mutableMapOf<PointerId, Int>()
@@ -1447,6 +1584,190 @@ private fun ControlChip(
             fontSize = 11.5.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+private fun boostVivid(color: Color): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(
+        android.graphics.Color.argb(
+            255,
+            (color.red * 255).toInt(),
+            (color.green * 255).toInt(),
+            (color.blue * 255).toInt()
+        ),
+        hsv
+    )
+    hsv[1] = (hsv[1] * 1.15f).coerceIn(0.65f, 1f)
+    hsv[2] = (hsv[2] * 1.35f).coerceIn(0.75f, 1f)
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+private fun shiftHue(color: Color, degrees: Float): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(
+        android.graphics.Color.argb(
+            255,
+            (color.red * 255).toInt(),
+            (color.green * 255).toInt(),
+            (color.blue * 255).toInt()
+        ),
+        hsv
+    )
+    hsv[0] = (hsv[0] + degrees + 360f) % 360f
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+@Composable
+private fun AmbientBottomUnderglow(
+    chord: OmnichordChord,
+    padPlaying: Boolean,
+    strumSerial: Int,
+    modifier: Modifier = Modifier
+) {
+    // Press / strum energy surge that blooms on chord press or strum and decays smoothly
+    val surge = remember { Animatable(0f) }
+    LaunchedEffect(chord, strumSerial) {
+        if (padPlaying || strumSerial > 0) {
+            surge.snapTo(1f)
+            surge.animateTo(0f, animationSpec = tween(durationMillis = 950, easing = FastOutSlowInEasing))
+        }
+    }
+
+    val baseIntensity by animateFloatAsState(
+        targetValue = if (padPlaying) 1f else 0f,
+        animationSpec = tween(durationMillis = if (padPlaying) 240 else 900, easing = FastOutSlowInEasing),
+        label = "glowIntensity"
+    )
+    val intensity = (baseIntensity * 0.85f + surge.value * 0.55f).coerceIn(0f, 1.15f)
+
+    // Chord-quality-aware color harmony
+    val targetPrimary = remember(chord) {
+        boostVivid(OmnichordTheory.COLUMN_COLORS[chord.rootIndex])
+    }
+    val targetSecondary = remember(chord) {
+        val intervals = chord.quality.intervals
+        if (intervals.size >= 4) {
+            val topNoteRoot = (chord.rootIndex + intervals.last()) % 12
+            boostVivid(OmnichordTheory.COLUMN_COLORS[topNoteRoot])
+        } else if (intervals.getOrNull(1) == 3) {
+            shiftHue(targetPrimary, -28f)
+        } else {
+            shiftHue(targetPrimary, 24f)
+        }
+    }
+    val targetTertiary = remember(chord) {
+        shiftHue(targetPrimary, if (chord.quality.intervals.getOrNull(1) == 3) 34f else -32f)
+    }
+
+    val primary by animateColorAsState(targetPrimary, tween(420), label = "glowPrimary")
+    val secondary by animateColorAsState(targetSecondary, tween(420), label = "glowSecondary")
+    val tertiary by animateColorAsState(targetTertiary, tween(420), label = "glowTertiary")
+
+    // Zero battery drain when idle: only run infinite drift while visible
+    if (intensity <= 0.01f) return
+
+    val infiniteTransition = rememberInfiniteTransition(label = "underglowDrift")
+    val drift1 by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 6800, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "drift1"
+    )
+    val drift2 by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 9100, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "drift2"
+    )
+    val drift3 by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5300, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "drift3"
+    )
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val alphaScale = intensity.coerceIn(0f, 1f)
+        val radiusBoost = 1f + surge.value * 0.16f
+
+        // Lobe 1: wide primary pool anchored low-left, drifting asymmetrically
+        val c1 = Offset(w * (0.18f + drift1 * 0.24f), h * 0.98f)
+        val r1 = w * 0.88f * radiusBoost
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    primary.copy(alpha = 0.72f * alphaScale),
+                    primary.copy(alpha = 0.28f * alphaScale),
+                    Color.Transparent
+                ),
+                center = c1,
+                radius = r1
+            ),
+            center = c1,
+            radius = r1
+        )
+
+        // Lobe 2: quality-tinted secondary bloom drifting along right side
+        val c2 = Offset(w * (0.82f - drift2 * 0.26f), h * 0.94f)
+        val r2 = w * 0.72f * radiusBoost
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    secondary.copy(alpha = 0.64f * alphaScale),
+                    secondary.copy(alpha = 0.22f * alphaScale),
+                    Color.Transparent
+                ),
+                center = c2,
+                radius = r2
+            ),
+            center = c2,
+            radius = r2
+        )
+
+        // Lobe 3: smaller tertiary accent crawling independently across bottom edge
+        val c3 = Offset(w * (0.38f + drift3 * 0.36f), h * 1.00f)
+        val r3 = w * 0.52f * radiusBoost
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    tertiary.copy(alpha = 0.56f * alphaScale),
+                    Color.Transparent
+                ),
+                center = c3,
+                radius = r3
+            ),
+            center = c3,
+            radius = r3
+        )
+
+        // Uneven luminous bottom rim highlight
+        val rimStart = w * (0.04f + drift1 * 0.22f)
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    primary.copy(alpha = 0.95f * alphaScale),
+                    secondary.copy(alpha = 0.85f * alphaScale),
+                    Color.Transparent
+                ),
+                startX = rimStart,
+                endX = rimStart + w * 0.70f
+            ),
+            topLeft = Offset(0f, h - 8f),
+            size = Size(w, 8f)
         )
     }
 }

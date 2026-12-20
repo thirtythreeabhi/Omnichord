@@ -226,3 +226,71 @@ object OmnichordTheory {
         "7b13" to OmnichordQuality.DOM7_FLAT13
     )
 }
+
+enum class NeighborTier {
+    ACTIVE,
+    DIATONIC,
+    COLOR,
+    OUTSIDE
+}
+
+/**
+ * Classifies how closely [candidate] relates harmonically to [active]:
+ * - ACTIVE: the exact same chord
+ * - DIATONIC: core diatonic chord in the implied major or minor key
+ * - COLOR: same root extension/alteration, diatonic 7th/sus/add, or >= 2 shared pitch classes
+ * - OUTSIDE: unrelated chord
+ */
+fun harmonicNeighborTier(active: OmnichordChord, candidate: OmnichordChord): NeighborTier {
+    if (active == candidate) return NeighborTier.ACTIVE
+
+    val intervalFromRoot = Math.floorMod(candidate.rootIndex - active.rootIndex, 12)
+    val activeIntervals = active.quality.intervals
+    val isMinorKey = activeIntervals.contains(3) && !activeIntervals.contains(4)
+
+    val isDiatonicTriad = if (isMinorKey) {
+        when (intervalFromRoot) {
+            3, 8, 10 -> candidate.quality == OmnichordQuality.MAJOR
+            5, 7 -> candidate.quality == OmnichordQuality.MINOR
+            else -> false
+        } || (intervalFromRoot == 7 && candidate.quality == OmnichordQuality.MAJOR) // harmonic minor V
+    } else {
+        when (intervalFromRoot) {
+            5, 7 -> candidate.quality == OmnichordQuality.MAJOR
+            2, 4, 9 -> candidate.quality == OmnichordQuality.MINOR
+            else -> false
+        }
+    }
+    if (isDiatonicTriad) return NeighborTier.DIATONIC
+
+    // Shared root (any extension/quality variation on the same bass)
+    if (intervalFromRoot == 0) return NeighborTier.COLOR
+
+    // Diatonic roots with 7th / sus / add / extended qualities
+    val diatonicRoots = if (isMinorKey) setOf(0, 3, 5, 7, 8, 10) else setOf(0, 2, 4, 5, 7, 9)
+    if (intervalFromRoot in diatonicRoots) {
+        val q = candidate.quality
+        if (q == OmnichordQuality.MAJ7 ||
+            q == OmnichordQuality.MIN7 ||
+            q == OmnichordQuality.DOM7 ||
+            q == OmnichordQuality.SUS2 ||
+            q == OmnichordQuality.SUS4 ||
+            q == OmnichordQuality.DOM7_SUS4 ||
+            q == OmnichordQuality.ADD9 ||
+            q == OmnichordQuality.MIN_ADD9
+        ) {
+            return NeighborTier.COLOR
+        }
+    }
+
+    // Shared pitch classes fallback (smooth voice leading)
+    val activeNotes = activeIntervals.map { Math.floorMod(active.rootIndex + it, 12) }.toSet()
+    val candidateNotes = candidate.quality.intervals.map { Math.floorMod(candidate.rootIndex + it, 12) }
+    var shared = 0
+    for (n in candidateNotes) {
+        if (n in activeNotes) shared++
+    }
+    if (shared >= 2) return NeighborTier.COLOR
+
+    return NeighborTier.OUTSIDE
+}
