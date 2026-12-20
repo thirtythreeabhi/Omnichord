@@ -54,6 +54,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,6 +78,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
@@ -136,6 +138,12 @@ private fun OmnichordScreen(
     val stringHitTimes = remember { mutableStateListOf(*Array(stringCount) { 0L }) }
     var hitSerial by remember { mutableIntStateOf(0) }
     var menuExpanded by remember { mutableStateOf(false) }
+
+    val hostView = LocalView.current
+    DisposableEffect(hostView, state.handsfreeActive) {
+        hostView.keepScreenOn = state.handsfreeActive
+        onDispose { hostView.keepScreenOn = false }
+    }
 
     Box(
         modifier = Modifier
@@ -351,6 +359,37 @@ private fun OmnichordScreen(
             }
         }
 
+        AnimatedVisibility(visible = state.handsfreeActive) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ControlChip(
+                    label = state.handsfreeMode.label,
+                    active = true,
+                    onClick = viewModel::onCycleHandsfreeMode
+                )
+                ControlChip(
+                    label = state.handsfreePace.label,
+                    active = false,
+                    onClick = viewModel::onCycleHandsfreePace
+                )
+                ControlChip(
+                    label = if (state.handsfreeStrum) "Strum On" else "Pad Only",
+                    active = state.handsfreeStrum,
+                    onClick = viewModel::onToggleHandsfreeStrum
+                )
+                ControlChip(
+                    label = "Stop",
+                    active = false,
+                    onClick = viewModel::onToggleHandsfree
+                )
+            }
+        }
+
         AnimatedVisibility(visible = menuExpanded) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -502,6 +541,11 @@ private fun OmnichordScreen(
                             }
                         }
                     }
+                    ControlChip(
+                        label = if (state.handsfreeActive) "Auto ●" else "Auto",
+                        active = state.handsfreeActive,
+                        onClick = viewModel::onToggleHandsfree
+                    )
                     ControlChip(
                         label = "Mute",
                         active = false,

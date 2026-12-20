@@ -21,6 +21,28 @@ enum class AppScreen {
     CHALLENGE
 }
 
+enum class HandsfreeMode(val label: String) {
+    IN_KEY("In Key"),
+    DRIFT("Drift"),
+    SONG("Song");
+
+    fun next(): HandsfreeMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+enum class HandsfreePace(val label: String, val holdMs: Long) {
+    SLOW("Slow", 6000L),
+    MEDIUM("Med", 3800L),
+    FAST("Fast", 2200L);
+
+    fun next(): HandsfreePace {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
 enum class ChallengeTopic(val label: String) {
     OSC_WAVE("Osc & Wave"),
     FILTER_ENV("Filter & Sweep"),
@@ -94,7 +116,12 @@ data class OmnichordUiState(
     val synthParams: SynthParams = SynthPreset.SOFT_FELT.params,
     val transposeSemitones: Int = 0,
     val showSoundSheet: Boolean = false,
-    val challenge: ChallengeState = ChallengeState()
+    val challenge: ChallengeState = ChallengeState(),
+    val handsfreeActive: Boolean = false,
+    val handsfreeMode: HandsfreeMode = HandsfreeMode.IN_KEY,
+    val handsfreePace: HandsfreePace = HandsfreePace.MEDIUM,
+    val handsfreeStrum: Boolean = true,
+    val handsfreeAnchorChord: OmnichordChord? = null
 )
 
 class OmnichordViewModel(application: Application) : AndroidViewModel(application) {
@@ -102,6 +129,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     private val prefs = application.getSharedPreferences("omnichord_prefs", Context.MODE_PRIVATE)
     private val synth = OmnichordSynth()
     private var auditionJob: Job? = null
+    private var handsfreeJob: Job? = null
 
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<OmnichordUiState> = _uiState.asStateFlow()
@@ -115,6 +143,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     override fun onCleared() {
         super.onCleared()
         auditionJob?.cancel()
+        handsfreeJob?.cancel()
         synth.stop()
     }
 
@@ -159,6 +188,9 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- Omnichord Play Controls ---
     fun onSelectChord(chord: OmnichordChord, isInitialTap: Boolean) {
+        if (_uiState.value.handsfreeActive) {
+            stopHandsfree()
+        }
         val current = _uiState.value
         if (isInitialTap && current.latchMode && current.padPlaying &&
             current.activeChord == chord && current.activeSongPadIndex == null
@@ -406,8 +438,154 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onMute() {
+        stopHandsfree()
         _uiState.update { it.copy(padPlaying = false) }
         synth.clearPad()
+    }
+
+    // --- Handsfree Auto-Jam ---
+    fun onToggleHandsfree() {
+        if (_uiState.value.handsfreeActive) {
+            stopHandsfree()
+            _uiState.update { it.copy(padPlaying = false) }
+            synth.clearPad()
+        } else {
+            val anchor = _uiState.value.activeChord
+            val defaultMode = if (_uiState.value.activeSong != null) {
+                HandsfreeMode.SONG
+            } else {
+                _uiState.value.handsfreeMode
+            }
+            _uiState.update {
+                it.copy(
+                    handsfreeActive = true,
+                    handsfreeMode = defaultMode,
+                    handsfreeAnchorChord = anchor
+                )
+            }
+            startHandsfreeLoop()
+        }
+    }
+
+    fun onCycleHandsfreeMode() {
+        _uiState.update { state ->
+            var next = state.handsfreeMode.next()
+            if (next == HandsfreeMode.SONG && state.activeSong == null) {
+                next = next.next()
+            }
+            val anchor = if (next == HandsfreeMode.IN_KEY) state.activeChord else state.handsfreeAnchorChord
+            state.copy(handsfreeMode = next, handsfreeAnchorChord = anchor)
+        }
+    }
+
+    fun onCycleHandsfreePace() {
+        _uiState.update { it.copy(handsfreePace = it.handsfreePace.next()) }
+    }
+
+    fun onToggleHandsfreeStrum() {
+        _uiState.update { it.copy(handsfreeStrum = !it.handsfreeStrum) }
+    }
+
+    private fun stopHandsfree() {
+        handsfreeJob?.cancel()
+        handsfreeJob = null
+        _uiState.update { it.copy(handsfreeActive = false) }
+    }
+
+    private fun startHandsfreeLoop() {
+        handsfreeJob?.cancel()
+        handsfreeJob = viewModelScope.launch {
+            while (_uiState.value.handsfreeActive) {
+                val state = _uiState.value
+                val chord = pickNextHandsfreeChord(state)
+                _uiState.update {
+                    it.copy(
+                        activeChord = chord,
+                        pressedChord = null,
+                        activeSongPadIndex = null,
+                        pressedSongPadIndex = null,
+                        padPlaying = it.padEnabled
+                    )
+                }
+                if (state.padEnabled) {
+                    synth.setPad(shiftedPadNotes(chord, state.transposeSemitones))
+                }
+                if (state.handsfreeStrum) {
+                    launch {
+                        val notes = chord.strumMidiNotes(
+                            stringCount = 12,
+                            closeVoicing = state.synthParams.closeVoicing
+                        )
+                        val count = 6
+                        val startIdx = 2
+                        for (i in 0 until count) {
+                            if (!_uiState.value.handsfreeActive) break
+                            val midi = (notes[(startIdx + i).coerceIn(0, notes.lastIndex)] +
+                                state.transposeSemitones).coerceIn(24, 108)
+                            val pan = ((i.toFloat() / (count - 1)) * 2f - 1f) * 0.6f
+                            synth.triggerString(midi, velocity = 0.34f + i * 0.03f, pan = pan)
+                            delay(95L)
+                        }
+                    }
+                }
+                delay(_uiState.value.handsfreePace.holdMs)
+            }
+        }
+    }
+
+    private fun pickNextHandsfreeChord(state: OmnichordUiState): OmnichordChord {
+        val current = state.activeChord
+        val activeSong = state.activeSong
+        if (state.handsfreeMode == HandsfreeMode.SONG && activeSong != null && activeSong.chords.isNotEmpty()) {
+            val pool = activeSong.chords.distinct()
+            if (pool.size <= 1) return pool.first()
+            val candidates = pool.filterNot { it == current }
+            return candidates[Random.nextInt(candidates.size)]
+        }
+
+        val anchor = if (state.handsfreeMode == HandsfreeMode.IN_KEY) {
+            state.handsfreeAnchorChord ?: current
+        } else {
+            current
+        }
+        val qualities = state.visibleQualities.ifEmpty { OmnichordQuality.forBank(ChordBank.CORE) }
+        val diatonic = mutableListOf<OmnichordChord>()
+        val color = mutableListOf<OmnichordChord>()
+        val outside = mutableListOf<OmnichordChord>()
+        for (root in 0..11) {
+            for (q in qualities) {
+                val candidate = OmnichordChord(root, q)
+                if (candidate == current) continue
+                when (harmonicNeighborTier(anchor, candidate)) {
+                    NeighborTier.DIATONIC -> diatonic.add(candidate)
+                    NeighborTier.COLOR -> color.add(candidate)
+                    NeighborTier.OUTSIDE -> outside.add(candidate)
+                    NeighborTier.ACTIVE -> Unit
+                }
+            }
+        }
+
+        val roll = Random.nextFloat()
+        val chosenPool = when {
+            state.handsfreeMode == HandsfreeMode.IN_KEY -> when {
+                roll < 0.70f && diatonic.isNotEmpty() -> diatonic
+                color.isNotEmpty() -> color
+                diatonic.isNotEmpty() -> diatonic
+                else -> outside
+            }
+            else -> when {
+                roll < 0.58f && diatonic.isNotEmpty() -> diatonic
+                roll < 0.96f && color.isNotEmpty() -> color
+                outside.isNotEmpty() -> outside
+                color.isNotEmpty() -> color
+                else -> diatonic
+            }
+        }
+        return if (chosenPool.isNotEmpty()) {
+            chosenPool[Random.nextInt(chosenPool.size)]
+        } else {
+            current
+        }
     }
 
     // --- Songs ---
@@ -488,6 +666,9 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onSelectSongPad(padIndex: Int, chord: OmnichordChord, isInitialTap: Boolean) {
+        if (_uiState.value.handsfreeActive) {
+            stopHandsfree()
+        }
         val current = _uiState.value
         if (isInitialTap && current.latchMode && current.padPlaying &&
             current.activeSongPadIndex == padIndex && current.activeChord == chord
