@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -49,6 +51,16 @@ fun SongsDialog(
     onOpenImport: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    val filteredSongs = remember(songs, searchQuery) {
+        val query = searchQuery.trim()
+        if (query.isEmpty()) {
+            songs
+        } else {
+            songs.filter { it.name.contains(query, ignoreCase = true) }
+        }
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             color = Color(0xFF1E222A),
@@ -68,7 +80,11 @@ fun SongsDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Songs (${songs.size})",
+                        text = if (searchQuery.isBlank()) {
+                            "Songs (${songs.size})"
+                        } else {
+                            "Songs (${filteredSongs.size}/${songs.size})"
+                        },
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -78,6 +94,37 @@ fun SongsDialog(
                         SongActionChip(label = "Import", active = false, onClick = onOpenImport)
                         SongActionChip(label = "Close", active = false, onClick = onDismiss)
                     }
+                }
+
+                if (songs.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search songs...", fontSize = 12.sp) },
+                        singleLine = true,
+                        trailingIcon = if (searchQuery.isNotEmpty()) {
+                            {
+                                Text(
+                                    text = "×",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 18.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable { searchQuery = "" }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else null,
+                        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF38BDF8),
+                            unfocusedBorderColor = Color(0xFF475569),
+                            focusedPlaceholderColor = Color(0xFF64748B),
+                            unfocusedPlaceholderColor = Color(0xFF94A3B8),
+                            cursorColor = Color(0xFF38BDF8)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 if (songs.isEmpty()) {
@@ -95,16 +142,33 @@ fun SongsDialog(
                             fontSize = 12.sp
                         )
                     }
-                } else {
-                    Column(
+                } else if (filteredSongs.isEmpty()) {
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState()),
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xFF262B35))
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No songs match \"${searchQuery.trim()}\".",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        songs.forEach { song ->
+                        items(items = filteredSongs, key = { it.id }) { song ->
                             val isActive = song.id == activeSongId
+                            val chordSummary = remember(song.chords) {
+                                song.chords.joinToString(" · ") { it.label }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -135,7 +199,7 @@ fun SongsDialog(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = song.chords.joinToString(" · ") { it.label },
+                                        text = chordSummary,
                                         color = Color(0xFF94A3B8),
                                         fontSize = 11.sp,
                                         maxLines = 1,
