@@ -70,10 +70,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -790,17 +792,17 @@ private fun ChordMatrix(
                         secondaryTier == NeighborTier.DIATONIC
                     val vividColor = if (useNeighbors) boostVivid(baseColor) else baseColor
                     val fillColor = when {
-                        isPickMode && isHighlightedInPick -> baseColor.copy(alpha = 1f)
-                        isPickMode -> baseColor.copy(alpha = 0.45f)
+                        isPickMode && isHighlightedInPick -> baseColor.copy(alpha = 0.80f)
+                        isPickMode -> baseColor.copy(alpha = 0.28f)
                         useNeighbors -> when (neighborTier) {
-                            NeighborTier.ACTIVE -> baseColor.copy(alpha = 0.96f)
-                            NeighborTier.DIATONIC -> Color(0xFF1A1E26)
-                            NeighborTier.COLOR -> Color(0xFF181B22)
-                            NeighborTier.OUTSIDE -> Color(0xFF161920)
+                            NeighborTier.ACTIVE -> baseColor.copy(alpha = 0.76f)
+                            NeighborTier.DIATONIC -> Color(0xFF1A1E26).copy(alpha = 0.58f)
+                            NeighborTier.COLOR -> Color(0xFF181B22).copy(alpha = 0.48f)
+                            NeighborTier.OUTSIDE -> Color(0xFF161920).copy(alpha = 0.38f)
                         }
-                        isPressed -> baseColor.copy(alpha = 1f)
-                        isSelected -> baseColor.copy(alpha = 0.98f)
-                        else -> baseColor.copy(alpha = 0.85f)
+                        isPressed -> baseColor.copy(alpha = 0.88f)
+                        isSelected -> baseColor.copy(alpha = 0.78f)
+                        else -> baseColor.copy(alpha = 0.48f)
                     }
 
                     Box(
@@ -914,10 +916,10 @@ private fun ChordMatrix(
                             else -> baseChord.label
                         }
                         val labelColor = when {
-                            isPickMode && !isHighlightedInPick -> Color(0x99F1F5F9)
-                            useNeighbors && neighborTier == NeighborTier.OUTSIDE -> Color(0xFF4B5565)
-                            useNeighbors && neighborTier == NeighborTier.COLOR -> Color(0xFFE2E8F0)
-                            else -> Color(0xFFF1F5F9)
+                            isPickMode && !isHighlightedInPick -> Color(0xCCF1F5F9)
+                            useNeighbors && neighborTier == NeighborTier.OUTSIDE -> Color(0xB894A3B8)
+                            useNeighbors && neighborTier == NeighborTier.COLOR -> Color(0xFFF1F5F9)
+                            else -> Color.White
                         }
                         Text(
                             text = displayLabel,
@@ -926,8 +928,15 @@ private fun ChordMatrix(
                             fontWeight = if (useNeighbors && (neighborTier == NeighborTier.ACTIVE || neighborTier == NeighborTier.DIATONIC)) {
                                 FontWeight.Bold
                             } else {
-                                FontWeight.Medium
+                                FontWeight.SemiBold
                             },
+                            style = TextStyle(
+                                shadow = Shadow(
+                                    color = Color.Black.copy(alpha = 0.85f),
+                                    offset = Offset(0f, 1f),
+                                    blurRadius = 6f
+                                )
+                            ),
                             maxLines = 1,
                             softWrap = false
                         )
