@@ -160,6 +160,7 @@ private fun OmnichordScreen(
             contentAlignment = Alignment.Center
         ) {
             Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -172,6 +173,8 @@ private fun OmnichordScreen(
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
@@ -187,7 +190,9 @@ private fun OmnichordScreen(
                         text = if (menuExpanded) "close" else "menu",
                         color = Color(0xFFE2E8F0),
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -203,6 +208,8 @@ private fun OmnichordScreen(
                             color = Color(0xFF38BDF8),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                         )
                     }
@@ -219,6 +226,8 @@ private fun OmnichordScreen(
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -236,6 +245,30 @@ private fun OmnichordScreen(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Surface(
+                        color = if (state.showSongFullBoard) Color(0xFF78350F) else Color(0xFF334155),
+                        shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier
+                            .then(
+                                if (state.showSongFullBoard) {
+                                    Modifier.border(1.dp, Color(0xFFFBBF24), RoundedCornerShape(4.dp))
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .clickable(onClick = viewModel::onToggleSongFullBoard)
+                    ) {
+                        Text(
+                            text = if (state.showSongFullBoard) "Song Pads" else "All Chords",
+                            color = if (state.showSongFullBoard) Color(0xFFFEF3C7) else Color(0xFFE2E8F0),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -245,10 +278,12 @@ private fun OmnichordScreen(
                         modifier = Modifier.clickable(onClick = viewModel::onExitSongBoard)
                     ) {
                         Text(
-                            text = "Full Board",
+                            text = "Exit",
                             color = Color(0xFFE2E8F0),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -485,7 +520,7 @@ private fun OmnichordScreen(
             @Composable
             fun ChordArea(modifier: Modifier) {
                 val activeSong = state.activeSong
-                if (activeSong != null && !state.isPickingSongChords && !state.isSelectingChords) {
+                if (activeSong != null && !state.showSongFullBoard && !state.isPickingSongChords && !state.isSelectingChords) {
                     SongChordGrid(
                         chords = activeSong.chords,
                         activePadIndex = state.activeSongPadIndex,
@@ -499,7 +534,7 @@ private fun OmnichordScreen(
                         onReleasePad = viewModel::onReleaseChord,
                         modifier = modifier
                     )
-                } else if (state.showSelectedOnly && !state.isSelectingChords && !state.isPickingSongChords && state.selectedChords.isNotEmpty()) {
+                } else if (activeSong == null && state.showSelectedOnly && !state.isSelectingChords && !state.isPickingSongChords && state.selectedChords.isNotEmpty()) {
                     SelectedChordGrid(
                         selectedChords = state.selectedChords.toList(),
                         activeChord = state.activeChord,
@@ -521,6 +556,13 @@ private fun OmnichordScreen(
                         qualities.size >= 8 -> 11.sp
                         else -> 13.sp
                     }
+                    val songHighlights = remember(activeSong, state.showSongFullBoard, state.isPickingSongChords, state.isSelectingChords) {
+                        if (activeSong != null && state.showSongFullBoard && !state.isPickingSongChords && !state.isSelectingChords) {
+                            activeSong.chords.toSet()
+                        } else {
+                            emptySet()
+                        }
+                    }
                     ChordMatrix(
                         qualities = qualities,
                         activeChord = state.activeChord,
@@ -533,6 +575,7 @@ private fun OmnichordScreen(
                         isPickingSongChords = state.isPickingSongChords,
                         selectedChords = state.selectedChords,
                         pickedSongChords = state.draftSongChords,
+                        highlightedSongChords = songHighlights,
                         fontSize = gridFontSize,
                         onSelectChord = { chord, isInitial ->
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -716,6 +759,7 @@ private fun ChordMatrix(
     isPickingSongChords: Boolean,
     selectedChords: Set<OmnichordChord>,
     pickedSongChords: List<OmnichordChord>,
+    highlightedSongChords: Set<OmnichordChord> = emptySet(),
     fontSize: TextUnit,
     onSelectChord: (OmnichordChord, Boolean) -> Unit,
     onToggleChordInSelection: (OmnichordChord) -> Unit,
@@ -769,6 +813,8 @@ private fun ChordMatrix(
                     val songPickCount = pickedCounts[baseChord] ?: 0
                     val isPickMode = isSelectingChords || isPickingSongChords
                     val isHighlightedInPick = (isSelectingChords && isPicked) || (isPickingSongChords && songPickCount > 0)
+                    val isInSongHighlight = !isPickMode && highlightedSongChords.contains(baseChord)
+                    val hasSongHighlights = !isPickMode && highlightedSongChords.isNotEmpty()
                     val isSelected = !isPickMode && activeChord == baseChord
                     val isPressed = !isPickMode && pressedChord == baseChord
                     val baseColor = OmnichordTheory.COLUMN_COLORS[baseChord.rootIndex]
@@ -806,6 +852,8 @@ private fun ChordMatrix(
                         }
                         isPressed -> baseColor.copy(alpha = 0.88f)
                         isSelected -> baseColor.copy(alpha = 0.78f)
+                        hasSongHighlights && isInSongHighlight -> baseColor.copy(alpha = 0.68f)
+                        hasSongHighlights -> baseColor.copy(alpha = 0.24f)
                         else -> baseColor.copy(alpha = 0.48f)
                     }
 
@@ -851,6 +899,11 @@ private fun ChordMatrix(
                                     isSelected -> Modifier.border(
                                         width = if (padPlaying) 2.dp else 1.5.dp,
                                         color = if (padPlaying) Color.White else Color(0x99FFFFFF),
+                                        shape = RoundedCornerShape(4.dp)
+                                    )
+                                    isInSongHighlight -> Modifier.border(
+                                        width = 1.75.dp,
+                                        color = Color(0xFFFBBF24),
                                         shape = RoundedCornerShape(4.dp)
                                     )
                                     useNeighbors -> Modifier.border(
@@ -903,6 +956,16 @@ private fun ChordMatrix(
                                 )
                             }
                         }
+                        if (isInSongHighlight) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(3.dp)
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFBBF24))
+                            )
+                        }
                         if (isDiatonicBridge) {
                             Box(
                                 modifier = Modifier
@@ -921,6 +984,8 @@ private fun ChordMatrix(
                         }
                         val labelColor = when {
                             isPickMode && !isHighlightedInPick -> Color(0xCCF1F5F9)
+                            hasSongHighlights && isInSongHighlight -> Color.White
+                            hasSongHighlights && !useNeighbors -> Color(0xA6F1F5F9)
                             useNeighbors && neighborTier == NeighborTier.OUTSIDE -> Color(0xB894A3B8)
                             useNeighbors && neighborTier == NeighborTier.COLOR -> Color(0xFFF1F5F9)
                             else -> Color.White

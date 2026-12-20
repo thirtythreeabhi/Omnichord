@@ -71,6 +71,7 @@ data class OmnichordUiState(
     val songs: List<Song> = emptyList(),
     val songPlayCounts: Map<String, Int> = emptyMap(),
     val activeSong: Song? = null,
+    val showSongFullBoard: Boolean = false,
     val activeSongPadIndex: Int? = null,
     val pressedSongPadIndex: Int? = null,
     val showSongsSheet: Boolean = false,
@@ -385,6 +386,18 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         saveSongPlayCounts(updatedCounts)
+    }
+
+    fun onToggleSongFullBoard() {
+        val next = !_uiState.value.showSongFullBoard
+        _uiState.update {
+            it.copy(
+                showSongFullBoard = next,
+                activeSongPadIndex = null,
+                pressedSongPadIndex = null
+            )
+        }
+        prefs.edit().putBoolean(KEY_SHOW_SONG_FULL_BOARD, next).apply()
     }
 
     fun onExitSongBoard() {
@@ -927,6 +940,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
         val showSelectedOnly = prefs.getBoolean(KEY_SHOW_SELECTED_ONLY, false) && selectedChords.isNotEmpty()
+        val showSongFullBoard = prefs.getBoolean(KEY_SHOW_SONG_FULL_BOARD, false)
         val songs = SongJson.deserializeSongs(prefs.getString(KEY_SONGS, "") ?: "")
         val songPlayCounts = loadSongPlayCounts()
         val initialActive = OmnichordChord(0, OmnichordQuality.MAJOR)
@@ -987,6 +1001,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             visibleQualities = visibleQualities,
             selectedChords = selectedChords,
             showSelectedOnly = showSelectedOnly,
+            showSongFullBoard = showSongFullBoard,
             songs = songs,
             songPlayCounts = songPlayCounts,
             selectedPreset = preset,
@@ -1036,6 +1051,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         const val KEY_VISIBLE_QUALITIES = "visible_qualities"
         const val KEY_SELECTED_CHORDS = "selected_chords"
         const val KEY_SHOW_SELECTED_ONLY = "show_selected_only"
+        const val KEY_SHOW_SONG_FULL_BOARD = "show_song_full_board"
         const val KEY_SONGS = "saved_songs_json"
         const val KEY_SONG_PLAY_COUNTS = "song_play_counts_json"
         const val KEY_TRANSPOSE = "transpose_semitones"
