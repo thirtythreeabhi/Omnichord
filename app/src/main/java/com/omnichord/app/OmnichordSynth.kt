@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Build
+import android.os.Process
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.concurrent.thread
 import kotlin.math.PI
@@ -13,11 +14,35 @@ import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.tanh
+import kotlin.math.sqrt
 
 class OmnichordSynth {
     private val sampleRate = 44100
-    private val chunkFrames = 256
+    private val chunkFrames = 512
+
+    // Precomputed sine lookup table for low-CPU oscillator rendering
+    private val sineTableSize = 2048
+    private val sineTableMask = sineTableSize - 1
+    private val invTwoPiToIdx = sineTableSize / (2.0 * PI)
+    private val sineTable = DoubleArray(sineTableSize) { i ->
+        sin(2.0 * PI * i / sineTableSize)
+    }
+
+    private fun fastSin(phase: Double): Double {
+        val pos = phase * invTwoPiToIdx
+        val idx = pos.toInt()
+        val frac = pos - idx
+        val i0 = idx and sineTableMask
+        val i1 = (i0 + 1) and sineTableMask
+        val s0 = sineTable[i0]
+        return s0 + (sineTable[i1] - s0) * frac
+    }
+
+    private fun fastTanh(x: Double): Double {
+        val clamped = x.coerceIn(-3.0, 3.0)
+        val x2 = clamped * clamped
+        return clamped * (27.0 + x2) / (27.0 + 9.0 * x2)
+    }
 
     private class HarpVoice(
         var active: Boolean = false,
@@ -26,6 +51,8 @@ class OmnichordSynth {
         var phaseOsc2: Double = 0.0,
         var phaseInc: Double = 0.0,
         var ageSec: Double = 0.0,
+        var decayEnv: Double = 1.0,
+        var brightEnv: Double = 1.0,
         var gain: Double = 1.0,
         var brightness: Double = 1.0,
         var pan: Double = 0.0
@@ -121,21 +148,23 @@ class OmnichordSynth {
 
     private fun sampleOsc(phase: Double, waveform: SynthWaveform, bright: Double): Double {
         return when (waveform) {
-            SynthWaveform.SINE -> 0.86 * sin(phase) + 0.14 * sin(2.0 * phase) * bright
-            SynthWaveform.TRIANGLE -> 0.78 * sin(phase) - 0.14 * sin(3.0 * phase) * bright + 0.04 * sin(5.0 * phase) * bright
-            SynthWaveform.WARM_FM -> sin(phase + (0.65 * bright) * sin(2.0 * phase))
-            SynthWaveform.ORGAN -> 0.58 * sin(phase) + 0.26 * sin(2.0 * phase) + 0.11 * sin(3.0 * phase) * bright + 0.05 * sin(4.0 * phase) * bright
+            SynthWaveform.SINE -> 0.86 * fastSin(phase) + 0.14 * fastSin(2.0 * phase) * bright
+            SynthWaveform.TRIANGLE -> 0.78 * fastSin(phase) - 0.14 * fastSin(3.0 * phase) * bright + 0.04 * fastSin(5.0 * phase) * bright
+            SynthWaveform.WARM_FM -> fastSin(phase + (0.65 * bright) * fastSin(2.0 * phase))
+            SynthWaveform.ORGAN -> 0.58 * fastSin(phase) + 0.26 * fastSin(2.0 * phase) + 0.11 * fastSin(3.0 * phase) * bright + 0.05 * fastSin(4.0 * phase) * bright
         }
     }
 
     private fun runAudioLoop() {
+        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
         val minBufBytes = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_STEREO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(chunkFrames * 8)
+        )
+        val bufBytes = (minBufBytes * 2).coerceAtLeast(chunkFrames * 16)
 
-        val track = createTrack(minBufBytes)
+        val track = createTrack(bufBytes)
         val pcm = ShortArray(chunkFrames * 2)
         val dt = 1.0 / sampleRate
         val twoPi = 2.0 * PI
@@ -170,21 +199,36 @@ class OmnichordSynth {
                 val svfQ = (1.0 - params.resonance.toDouble().coerceIn(0.0, 0.85) * 0.85).coerceIn(0.15, 1.0)
                 val glissandoEnabled = params.chordGlissando
                 val glissRate = 1.0 - exp(-1.0 / (sampleRate * 0.055))
+                val decayMult = exp(-decayRate * dt)
+                val brightMult = exp(-brightDecay * dt)
+                var activePadCount = 0
+                for (p in padVoices) {
+                    if (p.active || p.currentGain >= 0.0005) activePadCount++
+                }
+                val padGainScale = 0.085 * sqrt(3.0 / max(3, activePadCount).toDouble()) * padBlend
+                var svfF = 0.15
 
                 val feedback = 0.22 + 0.34 * space
                 val wetMix = 0.44 * space
                 val eighthSamples = ((60.0 / params.bpm.coerceIn(60, 160)) * 0.5 * sampleRate).toInt().coerceAtLeast(2000)
 
                 for (i in 0 until chunkFrames) {
-                    val lfo = sin(lfoPhase)
+                    val lfo = fastSin(lfoPhase)
                     lfoPhase = (lfoPhase + vibInc) % twoPi
 
                     val pitchMod = if (params.lfoTarget == LfoTarget.PITCH) 1.0 + lfo * vibDepth * 0.0085 else 1.0
-                    val filterLfoMod = if (params.lfoTarget == LfoTarget.FILTER) 2.0.pow(lfo * vibDepth * 1.1) else 1.0
                     val ampMod = if (params.lfoTarget == LfoTarget.AMP) (1.0 - vibDepth * 0.42 * (0.5 + 0.5 * lfo)) else 1.0
 
                     // Filter envelope decays smoothly between triggers
                     filterEnv *= 0.99945
+
+                    // Control-rate filter coefficient update (every 16 samples)
+                    if ((i and 15) == 0) {
+                        val filterLfoMod = if (params.lfoTarget == LfoTarget.FILTER) 2.0.pow(lfo * vibDepth * 1.1) else 1.0
+                        val envBoost = 1.0 + fEnvAmt * filterEnv * 4.5
+                        val dynCutoff = (baseCutoffHz * envBoost * filterLfoMod).coerceIn(120.0, 11000.0)
+                        svfF = (2.0 * sin(PI * (dynCutoff / sampleRate).coerceIn(0.005, 0.24))).coerceIn(0.02, 0.95)
+                    }
 
                     var mixL = 0.0
                     var mixR = 0.0
@@ -194,13 +238,15 @@ class OmnichordSynth {
                         if (!v.active) continue
                         val a = (v.ageSec / attackSec).coerceIn(0.0, 1.0)
                         val attackEnv = a * a * (3.0 - 2.0 * a)
-                        val decayEnv = exp(-decayRate * v.ageSec)
+                        val decayEnv = v.decayEnv
+                        v.decayEnv *= decayMult
                         val env = attackEnv * decayEnv
                         if (decayEnv < 0.0005 && v.ageSec > 0.08) {
                             v.active = false
                             continue
                         }
-                        val bright = exp(-brightDecay * v.ageSec) * v.brightness
+                        val bright = v.brightEnv * v.brightness
+                        v.brightEnv *= brightMult
                         var wave = sampleOsc(v.phase, params.waveform, bright)
                         if (shimmer > 0.02) {
                             wave = wave * (1.0 - shimmerMix * 0.5) +
@@ -214,7 +260,7 @@ class OmnichordSynth {
                             wave += nextNoise() * exp(-180.0 * v.ageSec) * pluckAmt * 0.45
                         }
 
-                        val sample = wave * env * 0.135 * v.gain
+                        val sample = wave * env * 0.125 * v.gain
                         val pan = v.pan * width
                         val gL = 0.707 * (1.0 - pan * 0.5)
                         val gR = 0.707 * (1.0 + pan * 0.5)
@@ -251,7 +297,7 @@ class OmnichordSynth {
                             val osc2 = sampleOsc(p.phaseOsc2, params.waveform, 0.4)
                             wave = wave * (1.0 - osc2Mix * 0.45) + osc2 * (osc2Mix * 0.6)
                         }
-                        padSum += wave * p.currentGain * 0.085 * padBlend
+                        padSum += wave * p.currentGain * padGainScale
                         if (idx == 0) {
                             rootGain = p.currentGain
                             rootInc = p.phaseInc
@@ -268,7 +314,7 @@ class OmnichordSynth {
                     }
 
                     if (subAmt > 0.01 && rootGain > 0.001) {
-                        padSum += sin(subPhase) * rootGain * 0.095 * padBlend * subAmt
+                        padSum += fastSin(subPhase) * rootGain * 0.095 * padBlend * subAmt
                         subPhase = (subPhase + rootInc * fineRatio * 0.5) % twoPi
                     }
 
@@ -298,7 +344,7 @@ class OmnichordSynth {
                         }
                         if (kickAge < 0.14) {
                             val freq = 48.0 + 75.0 * exp(-38.0 * kickAge)
-                            drum += sin(twoPi * freq * kickAge) * exp(-22.0 * kickAge) * 0.14
+                            drum += fastSin(twoPi * freq * kickAge) * exp(-22.0 * kickAge) * 0.14
                             kickAge += dt
                         }
                         if (hatAge < 0.045) {
@@ -310,11 +356,7 @@ class OmnichordSynth {
                     mixL = (mixL + padSum) * ampMod
                     mixR = (mixR + padSum) * ampMod
 
-                    // 4. 2-pole SVF with Filter Env + LFO Filter + LP/BP/HP mode
-                    val envBoost = 1.0 + fEnvAmt * filterEnv * 4.5
-                    val dynCutoff = (baseCutoffHz * envBoost * filterLfoMod).coerceIn(120.0, 11000.0)
-                    val svfF = (2.0 * sin(PI * (dynCutoff / sampleRate).coerceIn(0.005, 0.24))).coerceIn(0.02, 0.95)
-
+                    // 4. 2-pole SVF (svfF updated at control rate)
                     val hpL = mixL - svfLpL - svfQ * svfBpL
                     svfBpL = (svfBpL + svfF * hpL).coerceIn(-2.0, 2.0)
                     svfLpL = (svfLpL + svfF * svfBpL).coerceIn(-2.0, 2.0)
@@ -360,8 +402,8 @@ class OmnichordSynth {
                     }
                     delayIdx = (delayIdx + 1) % delaySamples
 
-                    val limL = tanh(outL * 0.85)
-                    val limR = tanh(outR * 0.85)
+                    val limL = fastTanh(outL * 0.78)
+                    val limR = fastTanh(outR * 0.78)
                     pcm[i * 2] = (limL * Short.MAX_VALUE).roundToInt().toShort()
                     pcm[i * 2 + 1] = (limR * Short.MAX_VALUE).roundToInt().toShort()
                 }
@@ -393,6 +435,8 @@ class OmnichordSynth {
                     v.phaseOsc2 = 0.0
                     v.phaseInc = twoPi * OmnichordTheory.midiToHz(cmd.midiNote) / sampleRate
                     v.ageSec = 0.0
+                    v.decayEnv = 1.0
+                    v.brightEnv = 1.0
                     val vel = cmd.velocity.toDouble()
                     v.gain = 0.55 + 0.45 * vel
                     v.brightness = 0.35 + 0.65 * vel
