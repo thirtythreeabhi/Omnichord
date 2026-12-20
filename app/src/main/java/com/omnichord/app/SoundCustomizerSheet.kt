@@ -338,6 +338,7 @@ fun SoundCustomizerSheet(
 
                 MiniStrumBar(
                     chord = activeChord,
+                    closeVoicing = params.closeVoicing,
                     onTriggerString = onAuditionString,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -713,6 +714,31 @@ private fun VoicingGrooveRackPanel(
                         )
                     }
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (params.closeVoicing) Color(0xFF0284C7) else Color(0xFF12151B))
+                    .border(
+                        1.dp,
+                        if (params.closeVoicing) LedCyan else Color(0xFF2D3340),
+                        RoundedCornerShape(4.dp)
+                    )
+                    .clickable {
+                        val next = !params.closeVoicing
+                        onUpdateParams { it.copy(closeVoicing = next) }
+                        onLcd("CLOSE VOICING: ${if (next) "ON" else "OFF"}")
+                    }
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (params.closeVoicing) "CLOSE VOICING: ON" else "CLOSE VOICING: OFF",
+                    color = if (params.closeVoicing) Color.White else Color(0xFF94A3B8),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1152,11 +1178,12 @@ internal fun AnalogVuMeter(level: Float) {
 @Composable
 private fun MiniStrumBar(
     chord: OmnichordChord,
+    closeVoicing: Boolean,
     onTriggerString: (Int, Float, Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val stringCount = 12
-    val notes = remember(chord) { chord.strumMidiNotes(stringCount) }
+    val notes = remember(chord, closeVoicing) { chord.strumMidiNotes(stringCount, closeVoicing) }
     val currentNotes by rememberUpdatedState(notes)
     val currentOnTrigger by rememberUpdatedState(onTriggerString)
     var activeIdx by remember { mutableIntStateOf(-1) }

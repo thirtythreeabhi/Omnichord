@@ -83,15 +83,33 @@ data class OmnichordChord(
         }
     }
 
-    fun padMidiNotes(): IntArray {
-        val bass = 48 + rootIndex // C3..B3
-        val root4 = 60 + rootIndex
-        return intArrayOf(bass) + quality.intervals.map { root4 + it }.toIntArray()
+    fun padMidiNotes(closeVoicing: Boolean = true): IntArray {
+        return if (closeVoicing) {
+            val bass = 45 + Math.floorMod(rootIndex + 3, 12) // A2..G#3
+            val upper = quality.intervals
+                .map { 60 + Math.floorMod(rootIndex + it, 12) } // C4..B4
+                .distinct()
+                .sorted()
+                .toIntArray()
+            intArrayOf(bass) + upper
+        } else {
+            val bass = 48 + rootIndex // C3..B3
+            val root4 = 60 + rootIndex
+            intArrayOf(bass) + quality.intervals.map { root4 + it }.toIntArray()
+        }
     }
 
-    fun strumMidiNotes(stringCount: Int = 16): IntArray {
-        val baseMidi = 48 + rootIndex
-        val intervals = quality.intervals
+    fun strumMidiNotes(stringCount: Int = 16, closeVoicing: Boolean = true): IntArray {
+        val intervals = if (closeVoicing) {
+            quality.intervals
+                .map { Math.floorMod(rootIndex + it, 12) }
+                .distinct()
+                .sorted()
+                .toIntArray()
+        } else {
+            quality.intervals
+        }
+        val baseMidi = if (closeVoicing) 48 else 48 + rootIndex
         return IntArray(stringCount) { idx ->
             val octaveOffset = (idx / intervals.size) * 12
             val interval = intervals[idx % intervals.size]

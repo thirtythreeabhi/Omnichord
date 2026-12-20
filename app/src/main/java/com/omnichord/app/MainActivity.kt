@@ -560,6 +560,7 @@ private fun OmnichordScreen(
                     if (state.showStrum && state.harpFirst) {
                         Strumplate(
                             chord = state.activeChord,
+                            closeVoicing = state.synthParams.closeVoicing,
                             stringHitTimes = stringHitTimes,
                             hitSerial = hitSerial,
                             horizontal = true,
@@ -579,6 +580,7 @@ private fun OmnichordScreen(
                     if (state.showStrum && !state.harpFirst) {
                         Strumplate(
                             chord = state.activeChord,
+                            closeVoicing = state.synthParams.closeVoicing,
                             stringHitTimes = stringHitTimes,
                             hitSerial = hitSerial,
                             horizontal = true,
@@ -597,6 +599,7 @@ private fun OmnichordScreen(
                     if (state.showStrum && state.harpFirst) {
                         Strumplate(
                             chord = state.activeChord,
+                            closeVoicing = state.synthParams.closeVoicing,
                             stringHitTimes = stringHitTimes,
                             hitSerial = hitSerial,
                             horizontal = false,
@@ -616,6 +619,7 @@ private fun OmnichordScreen(
                     if (state.showStrum && !state.harpFirst) {
                         Strumplate(
                             chord = state.activeChord,
+                            closeVoicing = state.synthParams.closeVoicing,
                             stringHitTimes = stringHitTimes,
                             hitSerial = hitSerial,
                             horizontal = false,
@@ -1123,9 +1127,9 @@ private fun SongChordGrid(
                         val isPressed = pressedPadIndex == idx
                         val baseColor = OmnichordTheory.COLUMN_COLORS[chord.rootIndex]
                         val fillColor = when {
-                            isPressed -> baseColor.copy(alpha = 1f)
-                            isSelected -> baseColor.copy(alpha = 0.98f)
-                            else -> baseColor.copy(alpha = 0.85f)
+                            isPressed -> baseColor.copy(alpha = 0.88f)
+                            isSelected -> baseColor.copy(alpha = 0.78f)
+                            else -> baseColor.copy(alpha = 0.48f)
                         }
                         Box(
                             modifier = Modifier
@@ -1315,6 +1319,7 @@ private fun SelectedChordGrid(
 @Composable
 private fun Strumplate(
     chord: OmnichordChord,
+    closeVoicing: Boolean,
     stringHitTimes: List<Long>,
     hitSerial: Int,
     horizontal: Boolean,
@@ -1322,7 +1327,7 @@ private fun Strumplate(
     modifier: Modifier = Modifier
 ) {
     val stringCount = stringHitTimes.size
-    val notes = remember(chord, stringCount) { chord.strumMidiNotes(stringCount) }
+    val notes = remember(chord, stringCount, closeVoicing) { chord.strumMidiNotes(stringCount, closeVoicing) }
     val currentNotes by rememberUpdatedState(notes)
     val currentOnTrigger by rememberUpdatedState(onTriggerString)
     val currentHorizontal by rememberUpdatedState(horizontal)

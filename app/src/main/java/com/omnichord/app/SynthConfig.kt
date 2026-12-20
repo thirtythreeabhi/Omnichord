@@ -57,7 +57,8 @@ data class SynthParams(
     val fineTuneCents: Float = 0f,      // -50..+50 cents
     val rhythmPattern: RhythmPattern = RhythmPattern.OFF,
     val bpm: Int = 104,                 // 60..160
-    val chordGlissando: Boolean = true  // smooth glide between chords
+    val chordGlissando: Boolean = true, // smooth glide between chords
+    val closeVoicing: Boolean = true    // fold chord tones into a consistent octave
 )
 
 enum class SynthPreset(val label: String, val params: SynthParams) {

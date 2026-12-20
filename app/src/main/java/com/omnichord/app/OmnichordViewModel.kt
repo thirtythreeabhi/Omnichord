@@ -592,16 +592,24 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onSelectPreset(preset: SynthPreset) {
-        val params = if (preset == SynthPreset.CUSTOM) _uiState.value.synthParams else preset.params
+        val prev = _uiState.value
+        val params = if (preset == SynthPreset.CUSTOM) prev.synthParams else preset.params
         _uiState.update { it.copy(selectedPreset = preset, synthParams = params) }
         synth.setParams(params)
+        if (prev.padPlaying && prev.synthParams.closeVoicing != params.closeVoicing) {
+            synth.setPad(shiftedPadNotes(prev.activeChord, prev.transposeSemitones, params.closeVoicing))
+        }
         saveSynthState(preset, params)
     }
 
     fun onUpdateSynthParams(transform: (SynthParams) -> SynthParams) {
-        val updated = transform(_uiState.value.synthParams)
+        val prev = _uiState.value
+        val updated = transform(prev.synthParams)
         _uiState.update { it.copy(selectedPreset = SynthPreset.CUSTOM, synthParams = updated) }
         synth.setParams(updated)
+        if (prev.padPlaying && prev.synthParams.closeVoicing != updated.closeVoicing) {
+            synth.setPad(shiftedPadNotes(prev.activeChord, prev.transposeSemitones, updated.closeVoicing))
+        }
         saveSynthState(SynthPreset.CUSTOM, updated)
     }
 
@@ -639,7 +647,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             when (ch.phrase) {
                 AuditionPhrase.CHORD -> {
                     val testChord = OmnichordChord(0, OmnichordQuality.MAJ7)
-                    synth.setPad(testChord.padMidiNotes())
+                    synth.setPad(testChord.padMidiNotes(_uiState.value.synthParams.closeVoicing))
                     val notes = intArrayOf(60, 64, 67, 71, 72, 76)
                     for (idx in notes.indices) {
                         val pan = (idx.toFloat() / (notes.size - 1)) * 2f - 1f
@@ -844,8 +852,12 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun shiftedPadNotes(chord: OmnichordChord, transposeSemitones: Int): IntArray {
-        val base = chord.padMidiNotes()
+    private fun shiftedPadNotes(
+        chord: OmnichordChord,
+        transposeSemitones: Int,
+        closeVoicing: Boolean = _uiState.value.synthParams.closeVoicing
+    ): IntArray {
+        val base = chord.padMidiNotes(closeVoicing)
         return IntArray(base.size) { i -> (base[i] + transposeSemitones).coerceIn(24, 108) }
     }
 
@@ -958,7 +970,8 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
                 fineTuneCents = prefs.getFloat(KEY_FINE_TUNE, d.fineTuneCents).coerceIn(-50f, 50f),
                 rhythmPattern = rhythm,
                 bpm = prefs.getInt(KEY_BPM, d.bpm).coerceIn(60, 160),
-                chordGlissando = prefs.getBoolean(KEY_CHORD_GLISSANDO, d.chordGlissando)
+                chordGlissando = prefs.getBoolean(KEY_CHORD_GLISSANDO, d.chordGlissando),
+                closeVoicing = prefs.getBoolean(KEY_CLOSE_VOICING, d.closeVoicing)
             )
         } else {
             d
@@ -1010,6 +1023,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             .putString(KEY_RHYTHM, params.rhythmPattern.name)
             .putInt(KEY_BPM, params.bpm)
             .putBoolean(KEY_CHORD_GLISSANDO, params.chordGlissando)
+            .putBoolean(KEY_CLOSE_VOICING, params.closeVoicing)
             .apply()
     }
 
@@ -1051,5 +1065,6 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         const val KEY_RHYTHM = "synth_rhythm"
         const val KEY_BPM = "synth_bpm"
         const val KEY_CHORD_GLISSANDO = "synth_chord_glissando"
+        const val KEY_CLOSE_VOICING = "synth_close_voicing"
     }
 }
