@@ -10,6 +10,18 @@ enum class ChordBank(val label: String) {
     ALT_DIM("Alt/Dim")
 }
 
+enum class BoardRootOrder(val label: String) {
+    CHROMATIC("Chromatic"),
+    CIRCLE_OF_FIFTHS("Fifths"),
+    RELATIVE_TO_TONIC("Tonic")
+}
+
+fun rootOrderIndices(order: BoardRootOrder, tonicRoot: Int = 0): List<Int> = when (order) {
+    BoardRootOrder.CHROMATIC -> List(12) { it }
+    BoardRootOrder.CIRCLE_OF_FIFTHS -> List(12) { Math.floorMod(it * 7, 12) }
+    BoardRootOrder.RELATIVE_TO_TONIC -> List(12) { Math.floorMod(tonicRoot + it, 12) }
+}
+
 enum class OmnichordQuality(
     val suffix: String,
     val intervals: IntArray,

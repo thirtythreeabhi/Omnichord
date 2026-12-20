@@ -46,6 +46,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -249,6 +251,64 @@ private fun OmnichordScreen(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
+                    if (!state.showSongFullBoard) {
+                        var showArrangeMenu by remember { mutableStateOf(false) }
+                        val isRearranged = state.songPadArrangement != SongPadArrangement.ORIGINAL
+                        Box {
+                            Surface(
+                                color = if (isRearranged) Color(0xFF0C4A6E) else Color(0xFF334155),
+                                shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier
+                                    .then(
+                                        if (isRearranged) {
+                                            Modifier.border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(4.dp))
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clickable { showArrangeMenu = true }
+                            ) {
+                                Text(
+                                    text = if (isRearranged) state.songPadArrangement.label else "Order",
+                                    color = if (isRearranged) Color(0xFFE0F2FE) else Color(0xFFE2E8F0),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showArrangeMenu,
+                                onDismissRequest = { showArrangeMenu = false },
+                                modifier = Modifier.background(Color(0xFF1E293B))
+                            ) {
+                                SongPadArrangement.entries.forEach { option ->
+                                    val selected = option == state.songPadArrangement
+                                    val label = when {
+                                        option == SongPadArrangement.RANDOM && selected -> "Random (Reshuffle)"
+                                        option == SongPadArrangement.HARMONIC_NEIGHBORS && selected && state.songPadNeighborAnchor != null ->
+                                            "Neighbours (${state.songPadNeighborAnchor.label})"
+                                        else -> option.label
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (selected) "✓ $label" else label,
+                                                color = if (selected) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            viewModel.onSelectSongPadArrangement(option)
+                                            showArrangeMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Surface(
                         color = if (state.showSongFullBoard) Color(0xFF78350F) else Color(0xFF334155),
                         shape = RoundedCornerShape(4.dp),
@@ -346,6 +406,50 @@ private fun OmnichordScreen(
                             active = state.lockedNeighborAnchor != null,
                             onClick = viewModel::onToggleNeighborLock
                         )
+                    }
+                    Box {
+                        var showRootOrderMenu by remember { mutableStateOf(false) }
+                        val isCustomRootOrder = state.boardRootOrder != BoardRootOrder.CHROMATIC
+                        val rootChipLabel = when (state.boardRootOrder) {
+                            BoardRootOrder.CHROMATIC -> "Roots"
+                            BoardRootOrder.CIRCLE_OF_FIFTHS -> "Fifths"
+                            BoardRootOrder.RELATIVE_TO_TONIC -> "Tonic ${OmnichordTheory.ROOT_NAMES[state.boardTonicRoot]}"
+                        }
+                        ControlChip(
+                            label = rootChipLabel,
+                            active = isCustomRootOrder,
+                            onClick = { showRootOrderMenu = true }
+                        )
+                        DropdownMenu(
+                            expanded = showRootOrderMenu,
+                            onDismissRequest = { showRootOrderMenu = false },
+                            modifier = Modifier.background(Color(0xFF1E293B))
+                        ) {
+                            BoardRootOrder.entries.forEach { option ->
+                                val selected = option == state.boardRootOrder
+                                val itemLabel = when {
+                                    option == BoardRootOrder.RELATIVE_TO_TONIC && selected ->
+                                        "Tonic (${OmnichordTheory.ROOT_NAMES[state.boardTonicRoot]})"
+                                    option == BoardRootOrder.RELATIVE_TO_TONIC ->
+                                        "Tonic (${OmnichordTheory.ROOT_NAMES[state.activeChord.rootIndex]})"
+                                    else -> option.label
+                                }
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (selected) "✓ $itemLabel" else itemLabel,
+                                            color = if (selected) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
+                                            fontSize = 12.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    onClick = {
+                                        viewModel.onSelectBoardRootOrder(option)
+                                        showRootOrderMenu = false
+                                    }
+                                )
+                            }
+                        }
                     }
                     ControlChip(
                         label = "Mute",
@@ -521,8 +625,21 @@ private fun OmnichordScreen(
             fun ChordArea(modifier: Modifier) {
                 val activeSong = state.activeSong
                 if (activeSong != null && !state.showSongFullBoard && !state.isPickingSongChords && !state.isSelectingChords) {
+                    val arrangedChords = remember(
+                        activeSong.chords,
+                        state.songPadArrangement,
+                        state.songPadShuffleSeed,
+                        state.songPadNeighborAnchor
+                    ) {
+                        arrangeSongChords(
+                            chords = activeSong.chords,
+                            arrangement = state.songPadArrangement,
+                            activeChord = state.songPadNeighborAnchor,
+                            shuffleSeed = state.songPadShuffleSeed
+                        )
+                    }
                     SongChordGrid(
-                        chords = activeSong.chords,
+                        chords = arrangedChords,
                         activePadIndex = state.activeSongPadIndex,
                         pressedPadIndex = state.pressedSongPadIndex,
                         padPlaying = state.padPlaying,
@@ -563,8 +680,12 @@ private fun OmnichordScreen(
                             emptySet()
                         }
                     }
+                    val rootOrder = remember(state.boardRootOrder, state.boardTonicRoot) {
+                        rootOrderIndices(state.boardRootOrder, state.boardTonicRoot)
+                    }
                     ChordMatrix(
                         qualities = qualities,
+                        rootOrder = rootOrder,
                         activeChord = state.activeChord,
                         pressedChord = state.pressedChord,
                         padPlaying = state.padPlaying,
@@ -749,6 +870,7 @@ private fun OmnichordScreen(
 @Composable
 private fun ChordMatrix(
     qualities: List<OmnichordQuality>,
+    rootOrder: List<Int> = remember { List(12) { it } },
     activeChord: OmnichordChord,
     pressedChord: OmnichordChord?,
     padPlaying: Boolean,
@@ -775,6 +897,7 @@ private fun ChordMatrix(
     val currentSelecting by rememberUpdatedState(isSelectingChords)
     val currentPickingSong by rememberUpdatedState(isPickingSongChords)
     val currentQualities by rememberUpdatedState(qualities)
+    val currentRootOrder by rememberUpdatedState(rootOrder)
 
     val isScrollable = qualities.size > 9
     val scrollState = rememberScrollState()
@@ -806,7 +929,7 @@ private fun ChordMatrix(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 for (c in 0 until colCount) {
-                    val rootIdx = if (isPortraitGrid) r else c
+                    val rootIdx = if (isPortraitGrid) rootOrder[r] else rootOrder[c]
                     val quality = if (isPortraitGrid) qualities[c] else qualities[r]
                     val baseChord = OmnichordChord(rootIdx, quality)
                     val isPicked = selectedChords.contains(baseChord)
@@ -1027,7 +1150,7 @@ private fun ChordMatrix(
         }
     } else {
         Column(
-            modifier = modifier.pointerInput(qualities) {
+            modifier = modifier.pointerInput(qualities, rootOrder) {
                 awaitPointerEventScope {
                     val activePointers = mutableMapOf<PointerId, OmnichordChord>()
 
@@ -1035,14 +1158,15 @@ private fun ChordMatrix(
                         val w = size.width.toFloat().coerceAtLeast(1f)
                         val h = size.height.toFloat().coerceAtLeast(1f)
                         val qList = currentQualities
+                        val rOrder = currentRootOrder
                         return if (currentPortrait) {
-                            val row = ((pos.y / h) * 12f).toInt().coerceIn(0, 11)
+                            val row = ((pos.y / h) * rOrder.size).toInt().coerceIn(0, rOrder.size - 1)
                             val col = ((pos.x / w) * qList.size).toInt().coerceIn(0, qList.size - 1)
-                            OmnichordChord(row, qList[col])
+                            OmnichordChord(rOrder[row], qList[col])
                         } else {
-                            val col = ((pos.x / w) * 12f).toInt().coerceIn(0, 11)
+                            val col = ((pos.x / w) * rOrder.size).toInt().coerceIn(0, rOrder.size - 1)
                             val row = ((pos.y / h) * qList.size).toInt().coerceIn(0, qList.size - 1)
-                            OmnichordChord(col, qList[row])
+                            OmnichordChord(rOrder[col], qList[row])
                         }
                     }
 

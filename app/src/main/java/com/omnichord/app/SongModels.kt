@@ -4,7 +4,123 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
+import androidx.compose.ui.graphics.Color
 import java.util.UUID
+import kotlin.random.Random
+
+enum class SongPadArrangement(val label: String) {
+    ORIGINAL("Original"),
+    RANDOM("Random"),
+    CHROMATIC("Chromatic"),
+    RELATIVE_TO_TONIC("Tonic"),
+    BY_QUALITY("Quality"),
+    HARMONIC_TENSION("Tension"),
+    HARMONIC_NEIGHBORS("Neighbours"),
+    BY_COLOUR("Colour")
+}
+
+fun arrangeSongChords(
+    chords: List<OmnichordChord>,
+    arrangement: SongPadArrangement,
+    activeChord: OmnichordChord? = null,
+    shuffleSeed: Int = 0
+): List<OmnichordChord> {
+    if (chords.size <= 1) return chords
+    return when (arrangement) {
+        SongPadArrangement.ORIGINAL -> chords
+        SongPadArrangement.RANDOM -> chords.shuffled(Random(shuffleSeed))
+        SongPadArrangement.CHROMATIC -> chords.sortedWith(
+            compareBy({ it.rootIndex }, { it.quality.ordinal })
+        )
+        SongPadArrangement.RELATIVE_TO_TONIC -> {
+            val tonicRoot = chords.first().rootIndex
+            chords.sortedWith(
+                compareBy(
+                    { Math.floorMod(it.rootIndex - tonicRoot, 12) },
+                    { it.quality.ordinal }
+                )
+            )
+        }
+        SongPadArrangement.BY_QUALITY -> chords.sortedWith(
+            compareBy({ it.quality.bank.ordinal }, { it.quality.ordinal }, { it.rootIndex })
+        )
+        SongPadArrangement.HARMONIC_TENSION -> chords.sortedWith(
+            compareBy({ chordTensionScore(it.quality) }, { it.quality.intervals.size }, { it.rootIndex })
+        )
+        SongPadArrangement.HARMONIC_NEIGHBORS -> {
+            val anchor = activeChord ?: chords.first()
+            chords.sortedWith(
+                compareBy(
+                    { harmonicNeighborTier(anchor, it).ordinal },
+                    { Math.floorMod(it.rootIndex - anchor.rootIndex, 12) },
+                    { it.quality.ordinal }
+                )
+            )
+        }
+        SongPadArrangement.BY_COLOUR -> chords.sortedWith(
+            compareBy(
+                { colorHue(OmnichordTheory.COLUMN_COLORS[it.rootIndex]) },
+                { it.rootIndex },
+                { it.quality.ordinal }
+            )
+        )
+    }
+}
+
+private fun chordTensionScore(quality: OmnichordQuality): Int = when (quality) {
+    // Open / consonant triads
+    OmnichordQuality.MAJOR -> 0
+    OmnichordQuality.MINOR -> 1
+    // Suspended & sixth / add9
+    OmnichordQuality.SUS2 -> 2
+    OmnichordQuality.SUS4 -> 3
+    OmnichordQuality.SIXTH -> 4
+    OmnichordQuality.MIN6 -> 5
+    OmnichordQuality.ADD9 -> 6
+    OmnichordQuality.MIN_ADD9 -> 7
+    OmnichordQuality.SIX_NINE -> 8
+    // Mild sevenths & suspended sevenths
+    OmnichordQuality.MAJ7 -> 9
+    OmnichordQuality.MIN7 -> 10
+    OmnichordQuality.DOM7_SUS4 -> 11
+    OmnichordQuality.DOM9_SUS4 -> 12
+    // Dominant & extended
+    OmnichordQuality.DOM7 -> 13
+    OmnichordQuality.MAJ9 -> 14
+    OmnichordQuality.MIN9 -> 15
+    OmnichordQuality.DOM9 -> 16
+    OmnichordQuality.MIN11 -> 17
+    OmnichordQuality.DOM11 -> 18
+    OmnichordQuality.DOM13 -> 19
+    OmnichordQuality.MIN_MAJ7 -> 20
+    // Diminished, augmented & altered dominants
+    OmnichordQuality.AUG -> 21
+    OmnichordQuality.DIM -> 22
+    OmnichordQuality.HALF_DIM -> 23
+    OmnichordQuality.DIM7 -> 24
+    OmnichordQuality.DOM7_FLAT5 -> 25
+    OmnichordQuality.DOM7_SHARP5 -> 26
+    OmnichordQuality.DOM7_FLAT9 -> 27
+    OmnichordQuality.DOM7_SHARP9 -> 28
+    OmnichordQuality.DOM7_SHARP11 -> 29
+    OmnichordQuality.DOM7_FLAT13 -> 30
+}
+
+private fun colorHue(color: Color): Float {
+    val r = color.red
+    val g = color.green
+    val b = color.blue
+    val max = maxOf(r, g, b)
+    val min = minOf(r, g, b)
+    val delta = max - min
+    if (delta == 0f) return 0f
+    val rawHue = when (max) {
+        r -> ((g - b) / delta) % 6f
+        g -> ((b - r) / delta) + 2f
+        else -> ((r - g) / delta) + 4f
+    }
+    return ((rawHue * 60f) + 360f) % 360f
+}
 
 data class Song(
     val id: String = UUID.randomUUID().toString(),

@@ -63,6 +63,8 @@ data class OmnichordUiState(
     val showStrum: Boolean = true,
     val showHarmonicNeighbors: Boolean = false,
     val lockedNeighborAnchor: OmnichordChord? = null,
+    val boardRootOrder: BoardRootOrder = BoardRootOrder.CHROMATIC,
+    val boardTonicRoot: Int = 0,
     val visibleQualities: List<OmnichordQuality> = OmnichordQuality.forBank(ChordBank.CORE),
     val showChordTypesSheet: Boolean = false,
     val selectedChords: Set<OmnichordChord> = emptySet(),
@@ -72,6 +74,9 @@ data class OmnichordUiState(
     val songPlayCounts: Map<String, Int> = emptyMap(),
     val activeSong: Song? = null,
     val showSongFullBoard: Boolean = false,
+    val songPadArrangement: SongPadArrangement = SongPadArrangement.ORIGINAL,
+    val songPadShuffleSeed: Int = 0,
+    val songPadNeighborAnchor: OmnichordChord? = null,
     val activeSongPadIndex: Int? = null,
     val pressedSongPadIndex: Int? = null,
     val showSongsSheet: Boolean = false,
@@ -272,6 +277,20 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun onSelectBoardRootOrder(order: BoardRootOrder) {
+        _uiState.update { state ->
+            val nextTonic = if (order == BoardRootOrder.RELATIVE_TO_TONIC) {
+                state.activeChord.rootIndex
+            } else {
+                state.boardTonicRoot
+            }
+            state.copy(
+                boardRootOrder = order,
+                boardTonicRoot = nextTonic
+            )
+        }
+    }
+
     fun onOpenChordTypesSheet() {
         _uiState.update { it.copy(showChordTypesSheet = true) }
     }
@@ -377,6 +396,9 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 activeSong = song,
+                songPadArrangement = SongPadArrangement.ORIGINAL,
+                songPadShuffleSeed = 0,
+                songPadNeighborAnchor = null,
                 activeSongPadIndex = null,
                 pressedSongPadIndex = null,
                 showSongsSheet = false,
@@ -400,10 +422,35 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         prefs.edit().putBoolean(KEY_SHOW_SONG_FULL_BOARD, next).apply()
     }
 
+    fun onSelectSongPadArrangement(arrangement: SongPadArrangement) {
+        _uiState.update {
+            val nextSeed = if (arrangement == SongPadArrangement.RANDOM) {
+                it.songPadShuffleSeed + 1
+            } else {
+                it.songPadShuffleSeed
+            }
+            val nextAnchor = if (arrangement == SongPadArrangement.HARMONIC_NEIGHBORS) {
+                it.activeChord
+            } else {
+                null
+            }
+            it.copy(
+                songPadArrangement = arrangement,
+                songPadShuffleSeed = nextSeed,
+                songPadNeighborAnchor = nextAnchor,
+                activeSongPadIndex = null,
+                pressedSongPadIndex = null
+            )
+        }
+    }
+
     fun onExitSongBoard() {
         _uiState.update {
             it.copy(
                 activeSong = null,
+                songPadArrangement = SongPadArrangement.ORIGINAL,
+                songPadShuffleSeed = 0,
+                songPadNeighborAnchor = null,
                 activeSongPadIndex = null,
                 pressedSongPadIndex = null
             )
