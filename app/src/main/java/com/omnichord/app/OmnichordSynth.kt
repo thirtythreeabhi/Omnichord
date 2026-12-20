@@ -69,6 +69,7 @@ class OmnichordSynth {
         var phase2: Double = 0.0,
         var phaseOsc2: Double = 0.0,
         var phaseInc: Double = 0.0,
+        var glidePhaseInc: Double = 0.0,
         var targetPhaseInc: Double = 0.0
     )
 
@@ -204,7 +205,7 @@ class OmnichordSynth {
                 val baseCutoffHz = 7200.0 * 0.095.pow(params.warmth.toDouble().coerceIn(0.0, 1.0))
                 val svfQ = (1.0 - params.resonance.toDouble().coerceIn(0.0, 0.85) * 0.85).coerceIn(0.15, 1.0)
                 val glissandoEnabled = params.chordGlissando
-                val glissRate = 1.0 - exp(-1.0 / (sampleRate * 0.085))
+                val glissRate = 1.0 - exp(-1.0 / (sampleRate * 0.070))
                 val decayMult = exp(-decayRate * dt)
                 val brightMult = exp(-brightDecay * dt)
                 var activePadCount = 0
@@ -309,8 +310,10 @@ class OmnichordSynth {
                             rootInc = p.phaseInc
                         }
                         if (glissandoEnabled && p.targetPhaseInc > 0.0) {
-                            p.phaseInc += (p.targetPhaseInc - p.phaseInc) * glissRate
+                            p.glidePhaseInc += (p.targetPhaseInc - p.glidePhaseInc) * glissRate
+                            p.phaseInc += (p.glidePhaseInc - p.phaseInc) * glissRate
                         } else if (p.targetPhaseInc > 0.0) {
+                            p.glidePhaseInc = p.targetPhaseInc
                             p.phaseInc = p.targetPhaseInc
                         }
                         val inc = p.phaseInc * fineRatio * pitchMod
@@ -321,7 +324,7 @@ class OmnichordSynth {
 
                     if (subAmt > 0.01 && rootGain > 0.001) {
                         padSum += fastSin(subPhase) * rootGain * 0.095 * padBlend * subAmt
-                        subPhase = (subPhase + rootInc * fineRatio * 0.5) % twoPi
+                        subPhase = (subPhase + rootInc * fineRatio * pitchMod * 0.5) % twoPi
                     }
 
                     // 3. Auto-pulse rhythm
@@ -453,7 +456,9 @@ class OmnichordSynth {
                     val wasPadActive = padActive
                     val useGliss = activeParams.chordGlissando && wasPadActive && cmd.midiNotes.isNotEmpty()
                     padActive = true
-                    filterEnv = max(filterEnv, 0.85)
+                    if (!useGliss) {
+                        filterEnv = max(filterEnv, 0.85)
+                    }
                     val noteCount = min(cmd.midiNotes.size, padVoices.size)
                     for (idx in 0 until noteCount) {
                         padTargetIncs[idx] = twoPi * OmnichordTheory.midiToHz(cmd.midiNotes[idx]) / sampleRate
@@ -467,6 +472,7 @@ class OmnichordSynth {
                                 p.active = true
                                 p.targetGain = if (idx == 0) 0.9 else 0.75
                                 p.targetPhaseInc = newInc
+                                p.glidePhaseInc = newInc
                                 p.phaseInc = newInc
                             } else {
                                 p.targetGain = 0.0
@@ -486,6 +492,7 @@ class OmnichordSynth {
                         bass.targetGain = 0.9
                         bass.targetPhaseInc = bassInc
                         if (!bassCanGlide) {
+                            bass.glidePhaseInc = bassInc
                             bass.phaseInc = bassInc
                         }
                         padVoiceUsed[0] = true
@@ -546,6 +553,7 @@ class OmnichordSynth {
                             p.active = true
                             p.targetGain = 0.75
                             p.phaseInc = startInc
+                            p.glidePhaseInc = startInc
                             p.targetPhaseInc = targetInc
                             padVoiceUsed[freeVoice] = true
                             padNoteAssigned[nIdx] = true
