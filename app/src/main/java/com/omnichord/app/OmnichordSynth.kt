@@ -38,7 +38,8 @@ class OmnichordSynth {
         var phase: Double = 0.0,
         var phase2: Double = 0.0,
         var phaseOsc2: Double = 0.0,
-        var phaseInc: Double = 0.0
+        var phaseInc: Double = 0.0,
+        var targetPhaseInc: Double = 0.0
     )
 
     private sealed interface SynthCmd {
@@ -167,6 +168,8 @@ class OmnichordSynth {
 
                 val baseCutoffHz = 7200.0 * 0.095.pow(params.warmth.toDouble().coerceIn(0.0, 1.0))
                 val svfQ = (1.0 - params.resonance.toDouble().coerceIn(0.0, 0.85) * 0.85).coerceIn(0.15, 1.0)
+                val glissandoEnabled = params.chordGlissando
+                val glissRate = 1.0 - exp(-1.0 / (sampleRate * 0.055))
 
                 val feedback = 0.22 + 0.34 * space
                 val wetMix = 0.44 * space
@@ -252,6 +255,11 @@ class OmnichordSynth {
                         if (idx == 0) {
                             rootGain = p.currentGain
                             rootInc = p.phaseInc
+                        }
+                        if (glissandoEnabled && p.targetPhaseInc > 0.0) {
+                            p.phaseInc += (p.targetPhaseInc - p.phaseInc) * glissRate
+                        } else if (p.targetPhaseInc > 0.0) {
+                            p.phaseInc = p.targetPhaseInc
                         }
                         val inc = p.phaseInc * fineRatio * pitchMod
                         p.phase = (p.phase + inc) % twoPi
@@ -392,14 +400,21 @@ class OmnichordSynth {
                     filterEnv = max(filterEnv, 0.75 + 0.25 * vel)
                 }
                 is SynthCmd.SetPad -> {
+                    val wasPadActive = padActive
+                    val useGliss = activeParams.chordGlissando && wasPadActive
                     padActive = true
                     filterEnv = max(filterEnv, 0.85)
                     for (idx in padVoices.indices) {
                         val p = padVoices[idx]
                         if (idx < cmd.midiNotes.size) {
+                            val newInc = twoPi * OmnichordTheory.midiToHz(cmd.midiNotes[idx]) / sampleRate
+                            val shouldGlide = useGliss && p.active && p.currentGain > 0.01 && p.phaseInc > 0.0
                             p.active = true
                             p.targetGain = if (idx == 0) 0.9 else 0.75
-                            p.phaseInc = twoPi * OmnichordTheory.midiToHz(cmd.midiNotes[idx]) / sampleRate
+                            p.targetPhaseInc = newInc
+                            if (!shouldGlide) {
+                                p.phaseInc = newInc
+                            }
                         } else {
                             p.targetGain = 0.0
                         }

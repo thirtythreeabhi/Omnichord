@@ -936,7 +936,8 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
                 harpOctave = prefs.getInt(KEY_HARP_OCT, d.harpOctave).coerceIn(-1, 1),
                 fineTuneCents = prefs.getFloat(KEY_FINE_TUNE, d.fineTuneCents).coerceIn(-50f, 50f),
                 rhythmPattern = rhythm,
-                bpm = prefs.getInt(KEY_BPM, d.bpm).coerceIn(60, 160)
+                bpm = prefs.getInt(KEY_BPM, d.bpm).coerceIn(60, 160),
+                chordGlissando = prefs.getBoolean(KEY_CHORD_GLISSANDO, d.chordGlissando)
             )
         } else {
             d
@@ -986,6 +987,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             .putFloat(KEY_FINE_TUNE, params.fineTuneCents)
             .putString(KEY_RHYTHM, params.rhythmPattern.name)
             .putInt(KEY_BPM, params.bpm)
+            .putBoolean(KEY_CHORD_GLISSANDO, params.chordGlissando)
             .apply()
     }
 
@@ -1025,5 +1027,6 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         const val KEY_FINE_TUNE = "synth_fine_tune"
         const val KEY_RHYTHM = "synth_rhythm"
         const val KEY_BPM = "synth_bpm"
+        const val KEY_CHORD_GLISSANDO = "synth_chord_glissando"
     }
 }

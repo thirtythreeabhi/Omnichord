@@ -56,7 +56,8 @@ data class SynthParams(
     val harpOctave: Int = 0,            // -1, 0, +1
     val fineTuneCents: Float = 0f,      // -50..+50 cents
     val rhythmPattern: RhythmPattern = RhythmPattern.OFF,
-    val bpm: Int = 104                  // 60..160
+    val bpm: Int = 104,                 // 60..160
+    val chordGlissando: Boolean = true  // smooth glide between chords
 )
 
 enum class SynthPreset(val label: String, val params: SynthParams) {

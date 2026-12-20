@@ -524,8 +524,33 @@ private fun ToneRackPanel(
                 },
                 modifier = Modifier
                     .width(38.dp)
-                    .height(142.dp)
+                    .height(114.dp)
             )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (params.chordGlissando) Color(0xFF0284C7) else Color(0xFF1F2633))
+                    .border(
+                        1.dp,
+                        if (params.chordGlissando) Color(0xFF38BDF8) else ModuleBorder,
+                        RoundedCornerShape(4.dp)
+                    )
+                    .clickable {
+                        val next = !params.chordGlissando
+                        onUpdateParams { it.copy(chordGlissando = next) }
+                        onLcd("GLISSANDO: ${if (next) "ON" else "OFF"}")
+                    }
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "GLISS",
+                    color = if (params.chordGlissando) Color.White else Color(0xFF94A3B8),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
