@@ -9,8 +9,11 @@ import android.os.Process
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.concurrent.thread
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -79,6 +82,9 @@ class OmnichordSynth {
     private val commands = ConcurrentLinkedQueue<SynthCmd>()
     private val harpVoices = Array(20) { HarpVoice() }
     private val padVoices = Array(8) { PadVoice() }
+    private val padVoiceUsed = BooleanArray(padVoices.size)
+    private val padNoteAssigned = BooleanArray(padVoices.size)
+    private val padTargetIncs = DoubleArray(padVoices.size)
     private var nextHarpIdx = 0
     private var activeParams = SynthParams()
     private var padActive = false
@@ -198,7 +204,7 @@ class OmnichordSynth {
                 val baseCutoffHz = 7200.0 * 0.095.pow(params.warmth.toDouble().coerceIn(0.0, 1.0))
                 val svfQ = (1.0 - params.resonance.toDouble().coerceIn(0.0, 0.85) * 0.85).coerceIn(0.15, 1.0)
                 val glissandoEnabled = params.chordGlissando
-                val glissRate = 1.0 - exp(-1.0 / (sampleRate * 0.055))
+                val glissRate = 1.0 - exp(-1.0 / (sampleRate * 0.085))
                 val decayMult = exp(-decayRate * dt)
                 val brightMult = exp(-brightDecay * dt)
                 var activePadCount = 0
@@ -445,22 +451,123 @@ class OmnichordSynth {
                 }
                 is SynthCmd.SetPad -> {
                     val wasPadActive = padActive
-                    val useGliss = activeParams.chordGlissando && wasPadActive
+                    val useGliss = activeParams.chordGlissando && wasPadActive && cmd.midiNotes.isNotEmpty()
                     padActive = true
                     filterEnv = max(filterEnv, 0.85)
-                    for (idx in padVoices.indices) {
-                        val p = padVoices[idx]
-                        if (idx < cmd.midiNotes.size) {
-                            val newInc = twoPi * OmnichordTheory.midiToHz(cmd.midiNotes[idx]) / sampleRate
-                            val shouldGlide = useGliss && p.active && p.currentGain > 0.01 && p.phaseInc > 0.0
-                            p.active = true
-                            p.targetGain = if (idx == 0) 0.9 else 0.75
-                            p.targetPhaseInc = newInc
-                            if (!shouldGlide) {
+                    val noteCount = min(cmd.midiNotes.size, padVoices.size)
+                    for (idx in 0 until noteCount) {
+                        padTargetIncs[idx] = twoPi * OmnichordTheory.midiToHz(cmd.midiNotes[idx]) / sampleRate
+                    }
+
+                    if (!useGliss) {
+                        for (idx in padVoices.indices) {
+                            val p = padVoices[idx]
+                            if (idx < noteCount) {
+                                val newInc = padTargetIncs[idx]
+                                p.active = true
+                                p.targetGain = if (idx == 0) 0.9 else 0.75
+                                p.targetPhaseInc = newInc
                                 p.phaseInc = newInc
+                            } else {
+                                p.targetGain = 0.0
                             }
-                        } else {
+                        }
+                    } else {
+                        for (idx in padVoices.indices) {
+                            padVoiceUsed[idx] = false
+                            padNoteAssigned[idx] = false
+                        }
+
+                        // 1. Bass voice glides directly to the new bass note
+                        val bass = padVoices[0]
+                        val bassInc = padTargetIncs[0]
+                        val bassCanGlide = bass.active && bass.currentGain > 0.01 && bass.phaseInc > 0.0
+                        bass.active = true
+                        bass.targetGain = 0.9
+                        bass.targetPhaseInc = bassInc
+                        if (!bassCanGlide) {
+                            bass.phaseInc = bassInc
+                        }
+                        padVoiceUsed[0] = true
+                        padNoteAssigned[0] = true
+
+                        // 2. Greedy nearest-pitch voice leading for upper voices (handles inversions & octave folding)
+                        while (true) {
+                            var bestVoice = -1
+                            var bestNote = -1
+                            var bestDist = Double.MAX_VALUE
+                            for (vIdx in 1 until padVoices.size) {
+                                if (padVoiceUsed[vIdx]) continue
+                                val p = padVoices[vIdx]
+                                if (!p.active || p.currentGain <= 0.01 || p.phaseInc <= 0.0) continue
+                                for (nIdx in 1 until noteCount) {
+                                    if (padNoteAssigned[nIdx]) continue
+                                    val dist = abs(ln(padTargetIncs[nIdx] / p.phaseInc))
+                                    if (dist < bestDist) {
+                                        bestDist = dist
+                                        bestVoice = vIdx
+                                        bestNote = nIdx
+                                    }
+                                }
+                            }
+                            if (bestVoice < 0 || bestNote < 0) break
+                            val p = padVoices[bestVoice]
+                            p.active = true
+                            p.targetGain = 0.75
+                            p.targetPhaseInc = padTargetIncs[bestNote]
+                            padVoiceUsed[bestVoice] = true
+                            padNoteAssigned[bestNote] = true
+                        }
+
+                        // 3. New upper chord tones split/glide out from the nearest active voice
+                        for (nIdx in 1 until noteCount) {
+                            if (padNoteAssigned[nIdx]) continue
+                            var freeVoice = -1
+                            for (vIdx in 1 until padVoices.size) {
+                                if (!padVoiceUsed[vIdx]) {
+                                    freeVoice = vIdx
+                                    break
+                                }
+                            }
+                            if (freeVoice < 0) break
+                            val targetInc = padTargetIncs[nIdx]
+                            var startInc = targetInc
+                            var nearestDist = Double.MAX_VALUE
+                            for (vIdx in 1 until padVoices.size) {
+                                val other = padVoices[vIdx]
+                                if (vIdx == freeVoice || !other.active || other.currentGain <= 0.01 || other.phaseInc <= 0.0) continue
+                                val dist = abs(ln(targetInc / other.phaseInc))
+                                if (dist < nearestDist) {
+                                    nearestDist = dist
+                                    startInc = other.phaseInc
+                                }
+                            }
+                            val p = padVoices[freeVoice]
+                            p.active = true
+                            p.targetGain = 0.75
+                            p.phaseInc = startInc
+                            p.targetPhaseInc = targetInc
+                            padVoiceUsed[freeVoice] = true
+                            padNoteAssigned[nIdx] = true
+                        }
+
+                        // 4. Dropped upper voices merge/glide toward the nearest target tone while fading out
+                        for (vIdx in 1 until padVoices.size) {
+                            if (padVoiceUsed[vIdx]) continue
+                            val p = padVoices[vIdx]
                             p.targetGain = 0.0
+                            if (noteCount > 1 && p.active && p.currentGain > 0.01 && p.phaseInc > 0.0) {
+                                var nearestTarget = padTargetIncs[1]
+                                var nearestDist = Double.MAX_VALUE
+                                for (nIdx in 1 until noteCount) {
+                                    val dist = abs(ln(padTargetIncs[nIdx] / p.phaseInc))
+                                    if (dist < nearestDist) {
+                                        nearestDist = dist
+                                        nearestTarget = padTargetIncs[nIdx]
+                                    }
+                                }
+                                p.targetPhaseInc = nearestTarget
+                            }
                         }
                     }
                 }

@@ -382,6 +382,16 @@ private fun OmnichordScreen(
                     active = state.handsfreeStrum,
                     onClick = viewModel::onToggleHandsfreeStrum
                 )
+                val timerLabel = state.handsfreeRemainingSec?.let { rem ->
+                    val mins = rem / 60
+                    val secs = rem % 60
+                    "$mins:${secs.toString().padStart(2, '0')}"
+                } ?: state.handsfreeTimer.label
+                ControlChip(
+                    label = timerLabel,
+                    active = state.handsfreeTimer != HandsfreeTimer.OFF,
+                    onClick = viewModel::onCycleHandsfreeTimer
+                )
                 ControlChip(
                     label = "Stop",
                     active = false,

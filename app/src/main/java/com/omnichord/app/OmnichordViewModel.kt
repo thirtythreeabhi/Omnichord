@@ -2,6 +2,7 @@ package com.omnichord.app
 
 import android.app.Application
 import android.content.Context
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -38,6 +39,19 @@ enum class HandsfreePace(val label: String, val holdMs: Long) {
     FAST("Fast", 2200L);
 
     fun next(): HandsfreePace {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+enum class HandsfreeTimer(val label: String, val durationMs: Long?) {
+    OFF("Timer Off", null),
+    FIVE_MIN("5m", 5 * 60_000L),
+    TEN_MIN("10m", 10 * 60_000L),
+    FIFTEEN_MIN("15m", 15 * 60_000L),
+    THIRTY_MIN("30m", 30 * 60_000L);
+
+    fun next(): HandsfreeTimer {
         val all = entries
         return all[(ordinal + 1) % all.size]
     }
@@ -121,7 +135,9 @@ data class OmnichordUiState(
     val handsfreeMode: HandsfreeMode = HandsfreeMode.IN_KEY,
     val handsfreePace: HandsfreePace = HandsfreePace.MEDIUM,
     val handsfreeStrum: Boolean = true,
-    val handsfreeAnchorChord: OmnichordChord? = null
+    val handsfreeAnchorChord: OmnichordChord? = null,
+    val handsfreeTimer: HandsfreeTimer = HandsfreeTimer.OFF,
+    val handsfreeRemainingSec: Int? = null
 )
 
 class OmnichordViewModel(application: Application) : AndroidViewModel(application) {
@@ -130,6 +146,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     private val synth = OmnichordSynth()
     private var auditionJob: Job? = null
     private var handsfreeJob: Job? = null
+    private var handsfreeTimerJob: Job? = null
 
     private val _uiState = MutableStateFlow(loadInitialState())
     val uiState: StateFlow<OmnichordUiState> = _uiState.asStateFlow()
@@ -144,6 +161,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         super.onCleared()
         auditionJob?.cancel()
         handsfreeJob?.cancel()
+        handsfreeTimerJob?.cancel()
         synth.stop()
     }
 
@@ -464,6 +482,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             }
             startHandsfreeLoop()
+            startHandsfreeTimer()
         }
     }
 
@@ -486,10 +505,44 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(handsfreeStrum = !it.handsfreeStrum) }
     }
 
+    fun onCycleHandsfreeTimer() {
+        _uiState.update { it.copy(handsfreeTimer = it.handsfreeTimer.next()) }
+        if (_uiState.value.handsfreeActive) {
+            startHandsfreeTimer()
+        }
+    }
+
+    private fun startHandsfreeTimer() {
+        handsfreeTimerJob?.cancel()
+        handsfreeTimerJob = null
+        val durationMs = _uiState.value.handsfreeTimer.durationMs
+        if (durationMs == null) {
+            _uiState.update { it.copy(handsfreeRemainingSec = null) }
+            return
+        }
+        val endElapsedMs = SystemClock.elapsedRealtime() + durationMs
+        handsfreeTimerJob = viewModelScope.launch {
+            while (_uiState.value.handsfreeActive) {
+                val remainingMs = endElapsedMs - SystemClock.elapsedRealtime()
+                if (remainingMs <= 0L) {
+                    stopHandsfree()
+                    _uiState.update { it.copy(padPlaying = false) }
+                    synth.clearPad()
+                    break
+                }
+                val remainingSec = ((remainingMs + 999L) / 1000L).toInt()
+                _uiState.update { it.copy(handsfreeRemainingSec = remainingSec) }
+                delay(1000L.coerceAtMost(remainingMs))
+            }
+        }
+    }
+
     private fun stopHandsfree() {
         handsfreeJob?.cancel()
         handsfreeJob = null
-        _uiState.update { it.copy(handsfreeActive = false) }
+        handsfreeTimerJob?.cancel()
+        handsfreeTimerJob = null
+        _uiState.update { it.copy(handsfreeActive = false, handsfreeRemainingSec = null) }
     }
 
     private fun startHandsfreeLoop() {
