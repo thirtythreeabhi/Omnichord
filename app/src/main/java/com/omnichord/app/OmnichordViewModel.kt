@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.random.Random
@@ -66,6 +67,7 @@ data class OmnichordUiState(
     val showSelectedOnly: Boolean = false,
     val isSelectingChords: Boolean = false,
     val songs: List<Song> = emptyList(),
+    val songPlayCounts: Map<String, Int> = emptyMap(),
     val activeSong: Song? = null,
     val activeSongPadIndex: Int? = null,
     val pressedSongPadIndex: Int? = null,
@@ -348,6 +350,9 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun onSelectSongToPlay(song: Song) {
+        val updatedCounts = _uiState.value.songPlayCounts.toMutableMap().apply {
+            this[song.id] = (this[song.id] ?: 0) + 1
+        }
         _uiState.update {
             it.copy(
                 activeSong = song,
@@ -355,9 +360,11 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
                 pressedSongPadIndex = null,
                 showSongsSheet = false,
                 isSelectingChords = false,
-                showSelectedOnly = false
+                showSelectedOnly = false,
+                songPlayCounts = updatedCounts
             )
         }
+        saveSongPlayCounts(updatedCounts)
     }
 
     fun onExitSongBoard() {
@@ -515,16 +522,25 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
     fun onDeleteSong(songId: String) {
         val current = _uiState.value
         val updatedSongs = current.songs.filterNot { it.id == songId }
+        val updatedCounts = if (current.songPlayCounts.containsKey(songId)) {
+            current.songPlayCounts - songId
+        } else {
+            current.songPlayCounts
+        }
         val clearedActive = current.activeSong?.id == songId
         _uiState.update {
             it.copy(
                 songs = updatedSongs,
+                songPlayCounts = updatedCounts,
                 activeSong = if (clearedActive) null else it.activeSong,
                 activeSongPadIndex = if (clearedActive) null else it.activeSongPadIndex,
                 pressedSongPadIndex = if (clearedActive) null else it.pressedSongPadIndex
             )
         }
         saveSongs(updatedSongs)
+        if (updatedCounts !== current.songPlayCounts) {
+            saveSongPlayCounts(updatedCounts)
+        }
     }
 
     fun onOpenImportSongsSheet() {
@@ -817,6 +833,32 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         prefs.edit().putString(KEY_SONGS, SongJson.serializeSongs(songs)).apply()
     }
 
+    private fun saveSongPlayCounts(counts: Map<String, Int>) {
+        val json = JSONObject()
+        counts.forEach { (id, count) ->
+            if (count > 0) json.put(id, count)
+        }
+        prefs.edit().putString(KEY_SONG_PLAY_COUNTS, json.toString()).apply()
+    }
+
+    private fun loadSongPlayCounts(): Map<String, Int> {
+        val raw = prefs.getString(KEY_SONG_PLAY_COUNTS, null) ?: return emptyMap()
+        if (raw.isBlank()) return emptyMap()
+        return try {
+            val json = JSONObject(raw)
+            val result = mutableMapOf<String, Int>()
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = json.optInt(key, 0)
+                if (value > 0) result[key] = value
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
     private fun saveVisibleQualities(qualities: List<OmnichordQuality>) {
         val serialized = qualities.joinToString(",") { it.name }
         prefs.edit().putString(KEY_VISIBLE_QUALITIES, serialized).apply()
@@ -853,6 +895,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val showSelectedOnly = prefs.getBoolean(KEY_SHOW_SELECTED_ONLY, false) && selectedChords.isNotEmpty()
         val songs = SongJson.deserializeSongs(prefs.getString(KEY_SONGS, "") ?: "")
+        val songPlayCounts = loadSongPlayCounts()
         val initialActive = OmnichordChord(0, OmnichordQuality.MAJOR)
         val presetName = prefs.getString(KEY_PRESET, SynthPreset.SOFT_FELT.name)
         val preset = SynthPreset.entries.firstOrNull { it.name == presetName } ?: SynthPreset.SOFT_FELT
@@ -909,6 +952,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
             selectedChords = selectedChords,
             showSelectedOnly = showSelectedOnly,
             songs = songs,
+            songPlayCounts = songPlayCounts,
             selectedPreset = preset,
             synthParams = params,
             transposeSemitones = transpose
@@ -954,6 +998,7 @@ class OmnichordViewModel(application: Application) : AndroidViewModel(applicatio
         const val KEY_SELECTED_CHORDS = "selected_chords"
         const val KEY_SHOW_SELECTED_ONLY = "show_selected_only"
         const val KEY_SONGS = "saved_songs_json"
+        const val KEY_SONG_PLAY_COUNTS = "song_play_counts_json"
         const val KEY_TRANSPOSE = "transpose_semitones"
         const val KEY_PRESET = "synth_preset"
         const val KEY_WAVEFORM = "synth_waveform"

@@ -600,6 +600,7 @@ private fun OmnichordScreen(
     if (state.showSongsSheet) {
         SongsDialog(
             songs = state.songs,
+            playCounts = state.songPlayCounts,
             activeSongId = state.activeSong?.id,
             onPlaySong = viewModel::onSelectSongToPlay,
             onNewSong = viewModel::onStartNewSong,

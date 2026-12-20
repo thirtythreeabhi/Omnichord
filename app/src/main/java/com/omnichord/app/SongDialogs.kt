@@ -3,6 +3,7 @@ package com.omnichord.app
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,13 +11,28 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -29,7 +45,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -40,9 +59,22 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 
+private enum class SongSortOrder(val label: String) {
+    MOST_PLAYED("Most played"),
+    LEAST_PLAYED("Least played"),
+    RECENT("Recent"),
+    AZ("A–Z");
+
+    fun next(): SongSortOrder {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
 @Composable
 fun SongsDialog(
     songs: List<Song>,
+    playCounts: Map<String, Int> = emptyMap(),
     activeSongId: String?,
     onPlaySong: (Song) -> Unit,
     onNewSong: () -> Unit,
@@ -52,87 +84,213 @@ fun SongsDialog(
     onDismiss: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    val filteredSongs = remember(songs, searchQuery) {
+    var sortOrder by remember { mutableStateOf(SongSortOrder.MOST_PLAYED) }
+
+    val displayedSongs = remember(songs, playCounts, searchQuery, sortOrder) {
         val query = searchQuery.trim()
-        if (query.isEmpty()) {
+        val filtered = if (query.isEmpty()) {
             songs
         } else {
             songs.filter { it.name.contains(query, ignoreCase = true) }
+        }
+        when (sortOrder) {
+            SongSortOrder.MOST_PLAYED -> filtered.sortedByDescending { playCounts[it.id] ?: 0 }
+            SongSortOrder.LEAST_PLAYED -> filtered.sortedBy { playCounts[it.id] ?: 0 }
+            SongSortOrder.RECENT -> filtered
+            SongSortOrder.AZ -> filtered.sortedBy { it.name.lowercase() }
         }
     }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
-            color = Color(0xFF1E222A),
-            shape = RoundedCornerShape(12.dp),
+            color = Color(0xFF131720),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 540.dp)
-                .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
+                .heightIn(max = 560.dp)
+                .border(1.dp, Color(0xFF283244), RoundedCornerShape(18.dp))
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF334155))
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (searchQuery.isBlank()) {
-                            "Songs (${songs.size})"
-                        } else {
-                            "Songs (${filteredSongs.size}/${songs.size})"
-                        },
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SongActionChip(label = "+ New", active = true, onClick = onNewSong)
-                        SongActionChip(label = "Import", active = false, onClick = onOpenImport)
-                        SongActionChip(label = "Close", active = false, onClick = onDismiss)
+                    Column {
+                        Text(
+                            text = "Songs",
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (searchQuery.isBlank()) {
+                                "${songs.size} saved"
+                            } else {
+                                "${displayedSongs.size} of ${songs.size} saved"
+                            },
+                            color = Color(0xFF64748B),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = Color(0xFF0284C7),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable(onClick = onNewSong)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "New",
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Surface(
+                            color = Color(0xFF1E2533),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                                .clickable(onClick = onOpenImport)
+                        ) {
+                            Icon(
+                                Icons.Rounded.UploadFile,
+                                contentDescription = "Import",
+                                tint = Color(0xFFCBD5E1),
+                                modifier = Modifier.padding(6.dp).size(16.dp)
+                            )
+                        }
+                        Surface(
+                            color = Color(0xFF1E2533),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                                .clickable(onClick = onDismiss)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Close",
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.padding(6.dp).size(16.dp)
+                            )
+                        }
                     }
                 }
 
                 if (songs.isNotEmpty()) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = { Text("Search songs...", fontSize = 12.sp) },
-                        singleLine = true,
-                        trailingIcon = if (searchQuery.isNotEmpty()) {
-                            {
-                                Text(
-                                    text = "×",
-                                    color = Color(0xFF94A3B8),
-                                    fontSize = 18.sp,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .clickable { searchQuery = "" }
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF0B0E14))
+                                .border(1.dp, Color(0xFF283244), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = Color(0xFF64748B),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search ${songs.size} songs...",
+                                        color = Color(0xFF64748B),
+                                        fontSize = 13.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+                                    cursorBrush = SolidColor(Color(0xFF38BDF8)),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                        } else null,
-                        textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color(0xFF38BDF8),
-                            unfocusedBorderColor = Color(0xFF475569),
-                            focusedPlaceholderColor = Color(0xFF64748B),
-                            unfocusedPlaceholderColor = Color(0xFF94A3B8),
-                            cursorColor = Color(0xFF38BDF8)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                            if (searchQuery.isNotEmpty()) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    tint = Color(0xFF94A3B8),
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .clickable { searchQuery = "" }
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xFF1E2533))
+                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                                .clickable { sortOrder = sortOrder.next() }
+                                .padding(horizontal = 9.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = "Sort songs",
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = sortOrder.label,
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 if (songs.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF262B35))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1B212E))
+                            .border(1.dp, Color(0xFF2A3447), RoundedCornerShape(10.dp))
                             .padding(16.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -142,12 +300,13 @@ fun SongsDialog(
                             fontSize = 12.sp
                         )
                     }
-                } else if (filteredSongs.isEmpty()) {
+                } else if (displayedSongs.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF262B35))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF1B212E))
+                            .border(1.dp, Color(0xFF2A3447), RoundedCornerShape(10.dp))
                             .padding(16.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -164,59 +323,103 @@ fun SongsDialog(
                             .weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(items = filteredSongs, key = { it.id }) { song ->
+                        items(items = displayedSongs, key = { it.id }) { song ->
                             val isActive = song.id == activeSongId
-                            val chordSummary = remember(song.chords) {
-                                song.chords.joinToString(" · ") { it.label }
+                            val brightAccent = remember(song.chords) {
+                                val firstRoot = song.chords.firstOrNull()?.rootIndex ?: 0
+                                lerp(OmnichordTheory.COLUMN_COLORS[firstRoot], Color.White, 0.30f)
+                            }
+                            val cardBg = remember(isActive) {
+                                if (isActive) {
+                                    Brush.horizontalGradient(listOf(Color(0xFF1A2B42), Color(0xFF172233)))
+                                } else {
+                                    Brush.horizontalGradient(listOf(Color(0xFF1B212E), Color(0xFF1B212E)))
+                                }
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isActive) Color(0xFF1E3A5F) else Color(0xFF262B35))
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(cardBg)
                                     .border(
-                                        1.dp,
-                                        if (isActive) Color(0xFF38BDF8) else Color(0xFF374151),
-                                        RoundedCornerShape(8.dp)
+                                        width = 1.dp,
+                                        color = if (isActive) Color(0xFF38BDF8) else Color(0xFF2A3447),
+                                        shape = RoundedCornerShape(10.dp)
                                     )
                                     .clickable { onPlaySong(song) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(end = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        .padding(end = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = song.name,
-                                        color = Color.White,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = chordSummary,
-                                        color = Color(0xFF94A3B8),
-                                        fontSize = 11.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (isActive) {
+                                            Icon(
+                                                Icons.Rounded.PlayArrow,
+                                                contentDescription = "Playing",
+                                                tint = brightAccent,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = song.name,
+                                            color = Color.White,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        song.chords.forEach { chord ->
+                                            val cColor = OmnichordTheory.COLUMN_COLORS[chord.rootIndex]
+                                            Text(
+                                                text = chord.label,
+                                                color = Color.White,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .background(cColor.copy(alpha = 0.85f))
+                                                    .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                            )
+                                        }
+                                    }
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SongActionChip(
-                                        label = "Edit",
-                                        active = false,
-                                        onClick = { onEditSong(song) }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Edit",
+                                        tint = Color(0xFF94A3B8),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { onEditSong(song) }
+                                            .padding(7.dp)
+                                            .size(16.dp)
                                     )
-                                    SongActionChip(
-                                        label = "Del",
-                                        active = false,
-                                        accentColor = Color(0xFF7F1D1D),
-                                        onClick = { onDeleteSong(song.id) }
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete",
+                                        tint = Color(0xFFEF4444).copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { onDeleteSong(song.id) }
+                                            .padding(7.dp)
+                                            .size(16.dp)
                                     )
                                 }
                             }
